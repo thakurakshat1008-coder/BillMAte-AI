@@ -1,0 +1,460 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Manrope", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Manrope", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-navy: #14243A;
+  --color-navy-hover: #1D3250;
+  --color-emerald-brand: #12A878;
+  --color-emerald-hover: #0E8E65;
+  --color-mint: #E7F8F1;
+  --color-canvas: #F7F9FC;
+  --color-ink: #172437;
+  --color-muted: #718096;
+  --color-danger: #E45858;
+  --color-warning: #E8A23B;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    scroll-padding-top: 68px;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  button, a, select, input, textarea {
+    outline-color: #12A878;
+  }
+
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]), a[href] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural crossing grid background for hero / feature surfaces */
+.bg-subtle-grid {
+  background-image:
+    linear-gradient(to right, rgba(20, 36, 58, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 36, 58, 0.055) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+.dark .bg-subtle-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Combine crossing grid lines WITH subtle ambient glow so grid lines are never overwritten */
+.bg-subtle-grid.hero-ambient-glow,
+.hero-ambient-glow {
+  background-image:
+    linear-gradient(to right, rgba(20, 36, 58, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 36, 58, 0.06) 1px, transparent 1px),
+    radial-gradient(640px circle at 15% 18%, rgba(18, 168, 120, 0.09), transparent 62%),
+    radial-gradient(720px circle at 88% 24%, rgba(20, 36, 58, 0.06), transparent 60%);
+  background-size: 40px 40px, 40px 40px, 100% 100%, 100% 100%;
+  background-position: 0 0, 0 0, center, center;
+}
+.dark .bg-subtle-grid.hero-ambient-glow,
+.dark .hero-ambient-glow {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+    radial-gradient(640px circle at 15% 18%, rgba(18, 168, 120, 0.14), transparent 62%),
+    radial-gradient(720px circle at 88% 24%, rgba(56, 189, 248, 0.07), transparent 60%);
+  background-size: 40px 40px, 40px 40px, 100% 100%, 100% 100%;
+  background-position: 0 0, 0 0, center, center;
+}
+
+/* 3D Scroll Word Reveal */
+.word-3d-stage {
+  perspective: 1100px;
+}
+
+.word-3d-token {
+  display: inline-block;
+  transform-origin: 50% 100%;
+  opacity: 0;
+  transform: translate3d(0, 22px, -24px) rotateX(-52deg);
+  transition:
+    opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.word-3d-token.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) rotateX(0deg);
+}
+
+/* Scroll Reveal Block with directional 3D settle */
+.reveal-3d-block {
+  opacity: 0;
+  transform: translate3d(0, 24px, -16px) rotateX(4deg);
+  transition:
+    opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 50% 0%;
+  will-change: transform, opacity;
+}
+
+.reveal-3d-block[data-direction="left"] {
+  transform: translate3d(-24px, 8px, -12px) rotateY(5deg);
+}
+
+.reveal-3d-block[data-direction="right"] {
+  transform: translate3d(24px, 8px, -12px) rotateY(-5deg);
+}
+
+.reveal-3d-block[data-direction="zoom"] {
+  transform: translate3d(0, 12px, -36px) scale(0.95);
+}
+
+.reveal-3d-block.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1);
+}
+
+/* Tactile floating depth animations */
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 32px);
+  }
+  50% {
+    transform: translate3d(0, -8px, 32px);
+  }
+}
+
+@keyframes floatDelayed {
+  0%, 100% {
+    transform: translate3d(0, 0, 40px);
+  }
+  50% {
+    transform: translate3d(0, 7px, 40px);
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes orbitSpinSlow {
+  from {
+    transform: rotateX(68deg) rotateZ(0deg);
+  }
+  to {
+    transform: rotateX(68deg) rotateZ(360deg);
+  }
+}
+
+@keyframes prismDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotateX(18deg) rotateY(-22deg) rotateZ(12deg);
+  }
+  50% {
+    transform: translate3d(0, -14px, 18px) rotateX(24deg) rotateY(-10deg) rotateZ(18deg);
+  }
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes page3DIn {
+  from {
+    opacity: 0;
+    transform: perspective(1200px) translate3d(0, 14px, -18px) rotateX(1.6deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sectionIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modalPopIn {
+  from {
+    opacity: 0;
+    transform: perspective(900px) translate3d(0, 14px, -24px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes toastDrain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes barGrowX {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes skeletonShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 5.5s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: floatDelayed 6.5s ease-in-out infinite;
+  animation-delay: 0.8s;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 4.8s ease-in-out infinite;
+}
+
+.animate-orbit-slow {
+  animation: orbitSpinSlow 24s linear infinite;
+}
+
+.animate-prism-drift {
+  animation: prismDrift 9s ease-in-out infinite;
+}
+
+.animate-page-in {
+  animation: pageFadeIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-page-in-3d {
+  animation: page3DIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transform-origin: 50% 0%;
+}
+
+.animate-section-in {
+  animation: sectionIn 0.4s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-modal-in {
+  animation: modalPopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-drawer-in {
+  animation: drawerSlideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-toast-in {
+  animation: toastSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-toast-drain {
+  transform-origin: left center;
+  animation: toastDrain 4.5s linear forwards;
+}
+
+.animate-bar-grow {
+  transform-origin: left center;
+  animation: barGrowX 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.stagger-1 { animation-delay: 45ms; }
+.stagger-2 { animation-delay: 90ms; }
+.stagger-3 { animation-delay: 135ms; }
+.stagger-4 { animation-delay: 180ms; }
+.stagger-5 { animation-delay: 225ms; }
+.stagger-6 { animation-delay: 270ms; }
+
+@media (hover: hover) and (pointer: fine) {
+  .hover-glow-emerald:hover {
+    border-color: rgba(18, 168, 120, 0.55);
+    box-shadow: 0 14px 34px -16px rgba(18, 168, 120, 0.28);
+  }
+}
+
+.skeleton-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    rgba(226, 232, 240, 0.55) 25%,
+    rgba(241, 245, 249, 0.95) 50%,
+    rgba(226, 232, 240, 0.55) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
+}
+
+.dark .skeleton-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.65) 25%,
+    rgba(51, 65, 85, 0.85) 50%,
+    rgba(30, 41, 59, 0.65) 75%
+  );
+}
+
+/* Tactile 3D surface hover lift */
+.card-lift {
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.25s ease,
+    box-shadow 0.28s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-lift:hover {
+    transform: translate3d(0, -3px, 6px);
+    box-shadow: 0 16px 34px -16px rgba(20, 36, 58, 0.2);
+  }
+  .dark .card-lift:hover {
+    box-shadow: 0 18px 36px -14px rgba(0, 0, 0, 0.62);
+  }
+}
+
+/* Subtle diagonal specular sweep for primary interactive buttons */
+.btn-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.16) 45%,
+    transparent 70%
+  );
+  transform: translateX(-115%);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-sheen:hover::after {
+    transform: translateX(115%);
+  }
+}
+
+/* Sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 128, 150, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 128, 150, 0.48);
+}
+
+/* Ensure touch-friendly minimum horizontal safety across tiny devices */
+html, body, #root {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .word-3d-token,
+  .reveal-3d-block {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #172437 !important;
+  }
+  .print-surface {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+}

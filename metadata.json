@@ -1,0 +1,6 @@
+{
+  "name": "BillMate AI",
+  "description": "Invoices. Payments. Business under control. GST-ready invoicing, AI invoice scanning, customer CRM, payment tracking, and financial analytics for Indian businesses.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
