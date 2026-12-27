@@ -11,8 +11,13 @@ import {
   CheckCircle2,
   AlertCircle,
   LifeBuoy,
+  Palette,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme, type ThemePreference, type UiDensity } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { deleteLocalAccount } from '../services/localAuthService';
 import {
@@ -22,23 +27,24 @@ import {
   listSupportTickets,
   updateBusinessSettings,
 } from '../services/storageService';
-import type { CurrencyCode, SupportTicket } from '../types/models';
+import type { CurrencyCode, InvoiceTemplateId, SupportTicket } from '../types/models';
 import { BUSINESS_TYPES, INDIAN_STATES, formatDateShort } from '../utils/formatters';
 import { isValidEmail, isValidGstin } from '../utils/validation';
 import { ConfirmDialog } from '../components/UiPrimitives';
 import { AppShell } from '../components/AppShell';
 
-type TabKey = 'profile' | 'invoice' | 'notifications' | 'security';
+type TabKey = 'profile' | 'invoice' | 'appearance' | 'notifications' | 'security';
 
 export function SettingsPage() {
   const { business, user, usingSupabase, refreshWorkspace, logout } = useAuth();
+  const { theme, setTheme, density, setDensity } = useTheme();
   const toast = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = (searchParams.get('tab') as TabKey) || 'profile';
   const [activeTab, setActiveTab] = useState<TabKey>(
-    ['profile', 'invoice', 'notifications', 'security'].includes(initialTab) ? initialTab : 'profile'
+    ['profile', 'invoice', 'appearance', 'notifications', 'security'].includes(initialTab) ? initialTab : 'profile'
   );
 
   // Business profile state
@@ -57,6 +63,8 @@ export function SettingsPage() {
   const [invoicePrefix, setInvoicePrefix] = useState('BM');
   const [nextInvoiceSeq, setNextInvoiceSeq] = useState(1);
   const [invoiceColor, setInvoiceColor] = useState('#14243A');
+  const [invoiceTemplate, setInvoiceTemplate] = useState<InvoiceTemplateId>('modern');
+  const [allowNegativeStock, setAllowNegativeStock] = useState(false);
   const [invoiceFooter, setInvoiceFooter] = useState('Thank you for your business.');
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
@@ -82,7 +90,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     const param = searchParams.get('tab') as TabKey | null;
-    if (param && ['profile', 'invoice', 'notifications', 'security'].includes(param)) {
+    if (param && ['profile', 'invoice', 'appearance', 'notifications', 'security'].includes(param)) {
       setActiveTab(param);
     }
   }, [searchParams]);
@@ -102,6 +110,8 @@ export function SettingsPage() {
     setInvoicePrefix(business.invoicePrefix || 'BM');
     setNextInvoiceSeq(business.nextInvoiceSeq || 1);
     setInvoiceColor(business.invoiceColor || '#14243A');
+    setInvoiceTemplate(business.invoiceTemplate || 'modern');
+    setAllowNegativeStock(Boolean(business.allowNegativeStock));
     setInvoiceFooter(business.invoiceFooter || 'Thank you for your business.');
     setBankName(business.bankName || '');
     setAccountNumber(business.accountNumber || '');
@@ -203,6 +213,8 @@ export function SettingsPage() {
         invoicePrefix,
         nextInvoiceSeq: Math.max(1, Math.floor(Number(nextInvoiceSeq) || 1)),
         invoiceColor,
+        invoiceTemplate,
+        allowNegativeStock,
         invoiceFooter,
         bankName,
         accountNumber,
@@ -291,6 +303,7 @@ export function SettingsPage() {
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'profile', label: 'Business Profile', icon: <Building2 className="w-4 h-4" /> },
     { key: 'invoice', label: 'Invoice Settings', icon: <FileText className="w-4 h-4" /> },
+    { key: 'appearance', label: 'Appearance', icon: <Palette className="w-4 h-4" /> },
     { key: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
     { key: 'security', label: 'Security & Support', icon: <Shield className="w-4 h-4" /> },
   ];
@@ -585,6 +598,36 @@ export function SettingsPage() {
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div>
+              <label className="block text-xs font-semibold text-[#172437] dark:text-slate-300 mb-1.5">
+                Default PDF invoice template
+              </label>
+              <select
+                value={invoiceTemplate}
+                onChange={(e) => setInvoiceTemplate(e.target.value as InvoiceTemplateId)}
+                className={inputClass}
+              >
+                <option value="modern">Modern (Clean Accent Bar)</option>
+                <option value="minimal">Minimal (Airy Typography)</option>
+                <option value="corporate">Corporate (Navy Header Band)</option>
+                <option value="gst_detailed">GST Detailed (Bordered + HSN/SAC)</option>
+                <option value="freelancer">Freelancer (Emerald Side Accent)</option>
+              </select>
+            </div>
+            <div className="flex items-end pb-1.5">
+              <label className="inline-flex items-center gap-2.5 text-sm text-[#172437] dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowNegativeStock}
+                  onChange={(e) => setAllowNegativeStock(e.target.checked)}
+                  className="rounded border-slate-300 text-[#12A878] focus:ring-[#12A878]"
+                />
+                <span>Allow negative inventory stock levels</span>
+              </label>
+            </div>
+          </div>
+
           <div className="flex justify-end pt-2">
             <button
               type="submit"
@@ -595,6 +638,80 @@ export function SettingsPage() {
             </button>
           </div>
         </form>
+      )}
+
+      {activeTab === 'appearance' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] p-6 space-y-6 max-w-2xl">
+          <div>
+            <h2 className="text-base font-bold text-[#14243A] dark:text-white">Theme preference</h2>
+            <p className="text-xs text-[#718096] dark:text-slate-400 mt-1">
+              Choose Light, Dark, or automatically match your operating system preference.
+            </p>
+            <div className="grid grid-cols-3 gap-3 mt-4">
+              {([
+                { id: 'light', label: 'Light', icon: Sun },
+                { id: 'dark', label: 'Dark', icon: Moon },
+                { id: 'system', label: 'System', icon: Monitor },
+              ] as Array<{ id: ThemePreference; label: string; icon: React.ComponentType<{ className?: string }> }>).map((opt) => {
+                const Icon = opt.icon;
+                const active = theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setTheme(opt.id);
+                      toast.success(`Theme set to ${opt.label}.`);
+                    }}
+                    className={`flex flex-col items-center gap-2 p-4 rounded-xl border text-sm font-semibold transition-colors ${
+                      active
+                        ? 'border-[#12A878] bg-[#E7F8F1] dark:bg-[#12A878]/15 text-[#0E8E65] dark:text-[#34D399]'
+                        : 'border-slate-200 dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-slate-100 dark:border-slate-800 pt-5">
+            <h2 className="text-base font-bold text-[#14243A] dark:text-white">Interface density</h2>
+            <p className="text-xs text-[#718096] dark:text-slate-400 mt-1">
+              Compact mode fits more invoice and ledger rows per screen.
+            </p>
+            <div className="grid grid-cols-2 gap-3 mt-4">
+              {([
+                { id: 'comfortable', label: 'Comfortable', desc: 'Spacious padding for everyday work' },
+                { id: 'compact', label: 'Compact', desc: 'Tighter tables for power users' },
+              ] as Array<{ id: UiDensity; label: string; desc: string }>).map((opt) => {
+                const active = density === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setDensity(opt.id);
+                      toast.success(`Density set to ${opt.label}.`);
+                    }}
+                    className={`text-left p-4 rounded-xl border transition-colors ${
+                      active
+                        ? 'border-[#12A878] bg-[#E7F8F1] dark:bg-[#12A878]/15'
+                        : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <p className={`text-sm font-semibold ${active ? 'text-[#0E8E65] dark:text-[#34D399]' : 'text-[#14243A] dark:text-white'}`}>
+                      {opt.label}
+                    </p>
+                    <p className="text-xs text-[#718096] dark:text-slate-400 mt-0.5">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
 
       {activeTab === 'notifications' && (

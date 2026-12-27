@@ -118,3 +118,58 @@ export function validateScanPayload(mimeType: string, base64Data: string): strin
   }
   return null;
 }
+
+export class BoundedIdempotencySet {
+  private entries = new Map<string, number>();
+  private maxSize: number;
+
+  constructor(maxSize = 5000) {
+    this.maxSize = maxSize;
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  add(key: string, now: number = Date.now()): void {
+    if (this.entries.has(key)) return;
+    if (this.entries.size >= this.maxSize) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) this.entries.delete(oldestKey);
+    }
+    this.entries.set(key, now);
+  }
+}
+
+export function validateCopilotPayload(question: unknown, context: unknown): string | null {
+  if (typeof question !== 'string' || question.trim().length < 2) {
+    return 'Please enter a clear question about your business.';
+  }
+  if (question.trim().length > 1200) {
+    return 'Question is too long. Keep it under 1,200 characters.';
+  }
+  if (!context || typeof context !== 'object' || Array.isArray(context)) {
+    return 'Workspace financial context is required.';
+  }
+  const serialized = JSON.stringify(context);
+  if (serialized.length > 60_000) {
+    return 'Workspace context payload exceeds maximum allowed size.';
+  }
+  return null;
+}
+
+export function isAllowedOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin) return true; // same-origin or non-browser request
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (hostHeader && parsed.host === hostHeader) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') return true;
+    if (host.endsWith('.run.app') || host.endsWith('.vercel.app')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+

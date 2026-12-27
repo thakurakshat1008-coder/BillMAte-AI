@@ -8,11 +8,17 @@ import {
   listInvoices,
   listPayments,
   recordManualPayment,
+  updateInvoiceStatus,
   updatePaymentStatus,
 } from '../services/storageService';
 import type { Invoice, PaymentMethod, PaymentRecord } from '../types/models';
 import { formatDateShort, formatMoney, getTodayIso } from '../utils/formatters';
-import { calculateBalanceAndStatus, fromPaise, toPaise } from '../utils/invoiceMath';
+import {
+  calculateBalanceAndStatus,
+  fromPaise,
+  recalculateInvoiceFromPayments,
+  toPaise,
+} from '../utils/invoiceMath';
 
 export function PaymentsPage() {
   const { business } = useAuth();
@@ -30,6 +36,8 @@ export function PaymentsPage() {
   const [date, setDate] = useState(getTodayIso());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | PaymentRecord['status']>('all');
 
   const load = async () => {
     if (!business) {
@@ -104,11 +112,55 @@ export function PaymentsPage() {
 
   const handleMarkRefunded = async (p: PaymentRecord) => {
     await updatePaymentStatus(p.id, 'refunded');
-    showToast('Refund status updated', `Payment ${p.reference || p.id} marked refunded.`, 'info');
+    const parentInv = invoices.find((i) => i.id === p.invoiceId);
+    if (parentInv) {
+      const updatedPayments = payments.map((rec) =>
+        rec.id === p.id ? { ...rec, status: 'refunded' as const } : rec
+      );
+      const recalculated = recalculateInvoiceFromPayments(
+        parentInv.grandTotalPaise,
+        updatedPayments.filter((rec) => rec.invoiceId === parentInv.id),
+        parentInv.dueDate,
+        parentInv.status,
+        getTodayIso()
+      );
+      await updateInvoiceStatus(
+        parentInv.id,
+        recalculated.status,
+        recalculated.amountPaidPaise,
+        recalculated.balanceDuePaise
+      );
+      showToast(
+        'Refund recorded & invoice updated',
+        `${parentInv.invoiceNumber} balance restored to ${formatMoney(recalculated.balanceDuePaise, currency)}.`,
+        'info'
+      );
+    } else {
+      showToast('Refund status updated', `Payment ${p.reference || p.id} marked refunded.`, 'info');
+    }
     await load();
   };
 
   const currency = business?.currency || 'INR';
+  const totalCollectedPaise = payments
+    .filter((p) => p.status !== 'refunded' && p.status !== 'failed')
+    .reduce((s, p) => s + p.amountPaise, 0);
+  const totalRefundedPaise = payments
+    .filter((p) => p.status === 'refunded')
+    .reduce((s, p) => s + p.amountPaise, 0);
+  const verifiedOnlineCount = payments.filter((p) => p.source === 'razorpay_verified' && p.status !== 'refunded').length;
+
+  const filteredPayments = payments.filter((p) => {
+    if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.invoiceNumber.toLowerCase().includes(q) ||
+      p.customerName.toLowerCase().includes(q) ||
+      (p.reference || '').toLowerCase().includes(q) ||
+      p.method.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <AppShell
@@ -140,6 +192,53 @@ export function PaymentsPage() {
         </div>
       )}
 
+      {payments.length > 0 && (
+        <div className="mb-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] p-4">
+              <p className="text-xs font-medium text-[#718096]">Net Collected</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-[#12A878] mt-1">
+                {formatMoney(totalCollectedPaise, currency)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] p-4">
+              <p className="text-xs font-medium text-[#718096]">Refunded Total</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-[#E45858] mt-1">
+                {formatMoney(totalRefundedPaise, currency)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] p-4">
+              <p className="text-xs font-medium text-[#718096]">Verified Online Payments</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-[#14243A] dark:text-white mt-1">
+                {verifiedOnlineCount}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by invoice #, customer, method, or UTR..."
+              className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2B] px-3.5 py-2 text-sm"
+            />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | PaymentRecord['status'])}
+              aria-label="Filter payments by status"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2B] px-3 py-2 text-sm"
+            >
+              <option value="all">All statuses</option>
+              <option value="recorded">Recorded</option>
+              <option value="verified">Verified</option>
+              <option value="refunded">Refunded</option>
+              <option value="failed">Failed</option>
+            </select>
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <TableSkeleton rows={5} />
       ) : payments.length === 0 ? (
@@ -166,7 +265,7 @@ export function PaymentsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {payments.map((p) => (
+              {filteredPayments.map((p) => (
                 <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
                   <td className="px-5 py-3 text-xs text-[#718096]">{formatDateShort(p.paymentDate)}</td>
                   <td className="px-4 py-3 font-mono text-xs font-semibold">{p.invoiceNumber}</td>

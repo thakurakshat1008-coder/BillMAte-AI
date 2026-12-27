@@ -145,3 +145,23 @@ export function FullScreenLoader({ label = 'Loading BillMate AI...' }: { label?:
     </div>
   );
 }
+
+export function SurfaceCard({
+  className = '',
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function SkeletonBlock({ className = '' }: { className?: string }) {
+  return <div className={`rounded-xl skeleton-shimmer ${className}`} aria-hidden="true" />;
+}

@@ -7,6 +7,9 @@ import {
   validateExtractedInvoiceTotals,
   SlidingWindowRateLimiter,
   validateScanPayload,
+  BoundedIdempotencySet,
+  validateCopilotPayload,
+  isAllowedOrigin,
 } from './security';
 
 test('verifyRazorpayOrderPaymentSignature verifies valid HMAC and rejects tampering', () => {
@@ -52,4 +55,31 @@ test('SlidingWindowRateLimiter enforces per-window request limit', () => {
 test('validateScanPayload blocks unsupported MIME types', () => {
   assert.equal(validateScanPayload('image/png', 'aGVsbG8='), null);
   assert.ok(validateScanPayload('text/html', 'aGVsbG8=') !== null);
+});
+
+test('BoundedIdempotencySet evicts oldest entry once capacity is reached', () => {
+  const set = new BoundedIdempotencySet(2);
+  set.add('evt_1', 1);
+  set.add('evt_2', 2);
+  assert.equal(set.has('evt_1'), true);
+  set.add('evt_3', 3);
+  assert.equal(set.has('evt_1'), false);
+  assert.equal(set.has('evt_2'), true);
+  assert.equal(set.has('evt_3'), true);
+});
+
+test('validateCopilotPayload validates question length and context shape', () => {
+  assert.equal(validateCopilotPayload('What is my net GST?', { revenue: 1000 }), null);
+  assert.ok(validateCopilotPayload('?', { revenue: 1000 }) !== null);
+  assert.ok(validateCopilotPayload('a'.repeat(1300), { revenue: 1000 }) !== null);
+  assert.ok(validateCopilotPayload('Valid question', null) !== null);
+  assert.ok(validateCopilotPayload('Valid question', ['not-object']) !== null);
+});
+
+test('isAllowedOrigin permits trusted hosts and blocks arbitrary origins', () => {
+  assert.equal(isAllowedOrigin(undefined, 'billmateai.vercel.app'), true);
+  assert.equal(isAllowedOrigin('https://billmateai.vercel.app', 'billmateai.vercel.app'), true);
+  assert.equal(isAllowedOrigin('http://localhost:3000', 'localhost:3000'), true);
+  assert.equal(isAllowedOrigin('https://evil.example.com', 'billmateai.vercel.app'), false);
+  assert.equal(isAllowedOrigin('javascript:alert(1)', 'billmateai.vercel.app'), false);
 });

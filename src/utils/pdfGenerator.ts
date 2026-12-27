@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { Business, Invoice } from '../types/models';
+import type { Business, Customer, Invoice, InvoiceTemplateId, PaymentRecord } from '../types/models';
 import { formatDateShort, formatPlainAmount } from './formatters';
 
 function hexToRgb(hex?: string): [number, number, number] {
@@ -16,33 +16,48 @@ function hexToRgb(hex?: string): [number, number, number] {
 export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const template: InvoiceTemplateId = invoice.templateId || business.invoiceTemplate || 'modern';
   const [r, g, b] = hexToRgb(business.invoiceColor || '#14243A');
   const margin = 44;
+  const currency = business.currency || 'INR';
 
-  // Accent top bar
-  doc.setFillColor(r, g, b);
-  doc.rect(0, 0, pageWidth, 8, 'F');
+  // Template header chrome
+  if (template === 'corporate') {
+    doc.setFillColor(r, g, b);
+    doc.rect(0, 0, pageWidth, 118, 'F');
+  } else if (template === 'modern') {
+    doc.setFillColor(r, g, b);
+    doc.rect(0, 0, pageWidth, 10, 'F');
+  } else if (template === 'freelancer') {
+    doc.setFillColor(18, 168, 120);
+    doc.rect(0, 0, 10, doc.internal.pageSize.getHeight(), 'F');
+  } else if (template === 'gst_detailed') {
+    doc.setDrawColor(r, g, b);
+    doc.setLineWidth(1.5);
+    doc.rect(24, 24, pageWidth - 48, doc.internal.pageSize.getHeight() - 48);
+  }
 
-  let topY = 48;
-  // Optional logo
+  const isDarkHeader = template === 'corporate';
+  let topY = isDarkHeader ? 42 : 48;
+
   if (business.logoDataUrl && business.logoDataUrl.startsWith('data:image/')) {
     try {
       const fmt = business.logoDataUrl.includes('png') ? 'PNG' : 'JPEG';
-      doc.addImage(business.logoDataUrl, fmt, margin, topY - 12, 44, 44);
+      doc.addImage(business.logoDataUrl, fmt, margin, topY - 12, 42, 42);
     } catch {
       // Ignore invalid logo rendering
     }
   }
 
-  const businessX = business.logoDataUrl ? margin + 56 : margin;
-  doc.setTextColor(20, 36, 58);
+  const businessX = business.logoDataUrl ? margin + 54 : margin;
+  doc.setTextColor(isDarkHeader ? 255 : 20, isDarkHeader ? 255 : 36, isDarkHeader ? 255 : 58);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
+  doc.setFontSize(template === 'minimal' ? 16 : 18);
   doc.text(business.name || 'BillMate AI Business', businessX, topY);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.setTextColor(100, 116, 139);
+  doc.setTextColor(isDarkHeader ? 226 : 100, isDarkHeader ? 232 : 116, isDarkHeader ? 240 : 139);
   const bizLines = [
     business.address,
     business.state,
@@ -50,37 +65,65 @@ export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
     [business.email, business.phone].filter(Boolean).join(' · '),
   ].filter(Boolean) as string[];
   bizLines.forEach((line, idx) => {
-    doc.text(line, businessX, topY + 16 + idx * 13);
+    doc.text(line, businessX, topY + 15 + idx * 12.5);
   });
 
-  // Right side: TAX INVOICE label
+  const headingLabel =
+    invoice.status === 'cancelled'
+      ? 'CANCELLED'
+      : template === 'freelancer'
+      ? 'INVOICE'
+      : 'TAX INVOICE';
+
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(22);
-  doc.setTextColor(r, g, b);
-  doc.text('TAX INVOICE', pageWidth - margin, topY, { align: 'right' });
+  doc.setFontSize(template === 'minimal' ? 18 : 22);
+  if (invoice.status === 'cancelled') doc.setTextColor(228, 88, 88);
+  else if (isDarkHeader) doc.setTextColor(255, 255, 255);
+  else doc.setTextColor(r, g, b);
+  doc.text(headingLabel, pageWidth - margin, topY, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(23, 36, 55);
-  doc.text(`Invoice #: ${invoice.invoiceNumber}`, pageWidth - margin, topY + 20, { align: 'right' });
-  doc.text(`Issued: ${formatDateShort(invoice.issueDate)}`, pageWidth - margin, topY + 35, { align: 'right' });
-  doc.text(`Due: ${formatDateShort(invoice.dueDate)}`, pageWidth - margin, topY + 50, { align: 'right' });
-  doc.text(`Status: ${invoice.status.replace('_', ' ').toUpperCase()}`, pageWidth - margin, topY + 65, { align: 'right' });
+  doc.setFontSize(9.5);
+  doc.setTextColor(isDarkHeader ? 241 : 23, isDarkHeader ? 245 : 36, isDarkHeader ? 249 : 55);
+  doc.text(`Invoice #: ${invoice.invoiceNumber}`, pageWidth - margin, topY + 18, { align: 'right' });
+  doc.text(`Issued: ${formatDateShort(invoice.issueDate)}`, pageWidth - margin, topY + 32, { align: 'right' });
+  doc.text(`Due: ${formatDateShort(invoice.dueDate)}`, pageWidth - margin, topY + 46, { align: 'right' });
+  doc.text(`Status: ${invoice.status.replace('_', ' ').toUpperCase()}`, pageWidth - margin, topY + 60, { align: 'right' });
 
-  const dividerY = 148;
-  doc.setDrawColor(226, 232, 240);
-  doc.line(margin, dividerY, pageWidth - margin, dividerY);
+  const dividerY = isDarkHeader ? 136 : 146;
+  if (!isDarkHeader && template !== 'minimal') {
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.75);
+    doc.line(margin, dividerY, pageWidth - margin, dividerY);
+  }
+
+  let billTop = dividerY + 20;
+  if (invoice.status === 'cancelled' && (invoice.cancelReason || invoice.creditNoteNumber)) {
+    doc.setFillColor(254, 242, 242);
+    doc.rect(margin, billTop - 10, pageWidth - margin * 2, 28, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(185, 28, 28);
+    const note = [
+      invoice.creditNoteNumber ? `Credit Note: ${invoice.creditNoteNumber}` : '',
+      invoice.cancelReason ? `Reason: ${invoice.cancelReason}` : '',
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+    doc.text(note, margin + 10, billTop + 8);
+    billTop += 34;
+  }
 
   // Bill To block
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(113, 128, 150);
-  doc.text('BILL TO', margin, dividerY + 22);
+  doc.text('BILL TO', margin, billTop);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(23, 36, 55);
-  doc.text(invoice.customerName, margin, dividerY + 38);
+  doc.text(invoice.customerName, margin, billTop + 16);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -92,80 +135,107 @@ export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
     [invoice.customerEmail, invoice.customerPhone].filter(Boolean).join(' · '),
   ].filter(Boolean) as string[];
   custLines.forEach((line, idx) => {
-    doc.text(line, margin, dividerY + 53 + idx * 13);
+    doc.text(line, margin, billTop + 31 + idx * 13);
   });
 
-  // Table
-  const tableStartY = dividerY + 68 + Math.max(custLines.length, 2) * 13;
-  autoTable(doc, {
-    startY: tableStartY,
-    margin: { left: margin, right: margin },
-    head: [['Description', 'Qty', 'Unit Price (INR)', 'Disc %', 'GST %', 'Amount (INR)']],
-    body: invoice.items.map((item) => [
+  const showHsn = template === 'gst_detailed' || invoice.items.some((it) => Boolean(it.hsnSac));
+  const headRow = showHsn
+    ? [['Description', 'HSN/SAC', 'Qty', `Price (${currency})`, 'Disc %', 'GST %', `Amount (${currency})`]]
+    : [['Description', 'Qty', `Unit Price (${currency})`, 'Disc %', 'GST %', `Amount (${currency})`]];
+
+  const bodyRows = invoice.items.map((item) => {
+    const base = [
       item.description,
       String(item.quantity),
       formatPlainAmount(item.unitPricePaise),
       item.discountPercent ? `${item.discountPercent}%` : '—',
       invoice.taxMode === 'none' ? '0%' : `${item.taxRatePercent}%`,
       formatPlainAmount(item.lineTotalPaise),
-    ]),
-    headStyles: {
-      fillColor: [r, g, b],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 9,
-    },
-    bodyStyles: {
-      fontSize: 9,
-      textColor: [23, 36, 55],
-    },
-    columnStyles: {
-      1: { halign: 'right' },
-      2: { halign: 'right' },
-      3: { halign: 'right' },
-      4: { halign: 'right' },
-      5: { halign: 'right' },
-    },
+    ];
+    if (showHsn) base.splice(1, 0, item.hsnSac || '—');
+    return base;
   });
 
-  const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || tableStartY + 120) + 20;
-  const totalsX = pageWidth - margin - 210;
+  const tableStartY = billTop + 46 + Math.max(custLines.length, 2) * 13;
+  autoTable(doc, {
+    startY: tableStartY,
+    margin: { left: margin, right: margin },
+    head: headRow,
+    body: bodyRows,
+    theme: template === 'minimal' ? 'plain' : 'striped',
+    headStyles: {
+      fillColor: template === 'minimal' ? [241, 245, 249] : [r, g, b],
+      textColor: template === 'minimal' ? [20, 36, 58] : [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.5,
+    },
+    bodyStyles: {
+      fontSize: 8.5,
+      textColor: [23, 36, 55],
+    },
+    columnStyles: showHsn
+      ? {
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right' },
+          5: { halign: 'right' },
+          6: { halign: 'right' },
+        }
+      : {
+          1: { halign: 'right' },
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right' },
+          5: { halign: 'right' },
+        },
+  });
+
+  const finalY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || tableStartY + 120) + 20;
+  const totalsX = pageWidth - margin - 215;
 
   const drawTotalRow = (label: string, val: string, y: number, bold = false) => {
     doc.setFont('helvetica', bold ? 'bold' : 'normal');
-    doc.setFontSize(bold ? 11.5 : 9.5);
+    doc.setFontSize(bold ? 11 : 9.5);
     doc.setTextColor(bold ? r : 71, bold ? g : 85, bold ? b : 105);
     doc.text(label, totalsX, y);
     doc.text(val, pageWidth - margin, y, { align: 'right' });
   };
 
   let curY = finalY;
-  drawTotalRow('Subtotal', `INR ${formatPlainAmount(invoice.subtotalPaise)}`, curY);
-  curY += 16;
+  drawTotalRow('Subtotal', `${currency} ${formatPlainAmount(invoice.subtotalPaise)}`, curY);
+  curY += 15;
   if (invoice.discountPaise > 0) {
-    drawTotalRow('Discount', `- INR ${formatPlainAmount(invoice.discountPaise)}`, curY);
-    curY += 16;
+    drawTotalRow('Discount', `- ${currency} ${formatPlainAmount(invoice.discountPaise)}`, curY);
+    curY += 15;
   }
   if (invoice.taxMode === 'intra') {
-    drawTotalRow('CGST', `INR ${formatPlainAmount(invoice.cgstPaise)}`, curY);
-    curY += 16;
-    drawTotalRow('SGST', `INR ${formatPlainAmount(invoice.sgstPaise)}`, curY);
-    curY += 16;
+    drawTotalRow('CGST', `${currency} ${formatPlainAmount(invoice.cgstPaise)}`, curY);
+    curY += 15;
+    drawTotalRow('SGST', `${currency} ${formatPlainAmount(invoice.sgstPaise)}`, curY);
+    curY += 15;
   } else if (invoice.taxMode === 'inter') {
-    drawTotalRow('IGST', `INR ${formatPlainAmount(invoice.igstPaise)}`, curY);
-    curY += 16;
+    drawTotalRow('IGST', `${currency} ${formatPlainAmount(invoice.igstPaise)}`, curY);
+    curY += 15;
+  }
+  if ((invoice.shippingChargesPaise || 0) > 0) {
+    drawTotalRow('Shipping', `${currency} ${formatPlainAmount(invoice.shippingChargesPaise || 0)}`, curY);
+    curY += 15;
+  }
+  if ((invoice.additionalChargesPaise || 0) > 0) {
+    drawTotalRow('Additional Charges', `${currency} ${formatPlainAmount(invoice.additionalChargesPaise || 0)}`, curY);
+    curY += 15;
   }
 
   doc.setDrawColor(226, 232, 240);
-  doc.line(totalsX, curY - 6, pageWidth - margin, curY - 6);
+  doc.line(totalsX, curY - 5, pageWidth - margin, curY - 5);
   curY += 10;
-  drawTotalRow('Grand Total', `INR ${formatPlainAmount(invoice.grandTotalPaise)}`, curY, true);
-  curY += 18;
-  drawTotalRow('Amount Paid', `INR ${formatPlainAmount(invoice.amountPaidPaise)}`, curY);
-  curY += 16;
-  drawTotalRow('Balance Due', `INR ${formatPlainAmount(invoice.balanceDuePaise)}`, curY, true);
+  drawTotalRow('Grand Total', `${currency} ${formatPlainAmount(invoice.grandTotalPaise)}`, curY, true);
+  curY += 17;
+  drawTotalRow('Amount Paid', `${currency} ${formatPlainAmount(invoice.amountPaidPaise)}`, curY);
+  curY += 15;
+  drawTotalRow('Balance Due', `${currency} ${formatPlainAmount(invoice.balanceDuePaise)}`, curY, true);
 
-  // Notes & bank details on left
   let noteY = finalY;
   if (invoice.bankDetails || business.bankName || business.upiId) {
     doc.setFont('helvetica', 'bold');
@@ -175,13 +245,17 @@ export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(51, 65, 85);
-    const details = invoice.bankDetails || [
-      business.bankName ? `Bank: ${business.bankName}` : '',
-      business.accountNumber ? `A/C: ${business.accountNumber}` : '',
-      business.ifscCode ? `IFSC: ${business.ifscCode}` : '',
-      business.upiId ? `UPI: ${business.upiId}` : '',
-    ].filter(Boolean).join('\n');
-    const wrapped = doc.splitTextToSize(details, 260);
+    const details =
+      invoice.bankDetails ||
+      [
+        business.bankName ? `Bank: ${business.bankName}` : '',
+        business.accountNumber ? `A/C: ${business.accountNumber}` : '',
+        business.ifscCode ? `IFSC: ${business.ifscCode}` : '',
+        business.upiId ? `UPI: ${business.upiId}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    const wrapped = doc.splitTextToSize(details, 255);
     doc.text(wrapped, margin, noteY + 14);
     noteY += 22 + wrapped.length * 11;
   }
@@ -195,11 +269,10 @@ export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
     const text = [invoice.notes, invoice.paymentTerms].filter(Boolean).join('\n');
-    const wrapped = doc.splitTextToSize(text, 260);
+    const wrapped = doc.splitTextToSize(text, 255);
     doc.text(wrapped, margin, noteY + 14);
   }
 
-  // Footer
   const pageHeight = doc.internal.pageSize.getHeight();
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
@@ -207,11 +280,91 @@ export function downloadInvoicePdf(invoice: Invoice, business: Business): void {
   doc.text(
     business.invoiceFooter || 'Generated with BillMate AI — Invoices. Payments. Business under control.',
     pageWidth / 2,
-    pageHeight - 28,
+    pageHeight - 30,
     { align: 'center' }
   );
 
   doc.save(`${invoice.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+}
+
+export function downloadCustomerStatementPdf(
+  customer: Customer,
+  business: Business,
+  invoices: Invoice[],
+  payments: PaymentRecord[]
+): void {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const margin = 44;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const currency = business.currency || 'INR';
+
+  doc.setFillColor(20, 36, 58);
+  doc.rect(0, 0, pageWidth, 8, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(20, 36, 58);
+  doc.text('CUSTOMER ACCOUNT STATEMENT', margin, 48);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`From: ${business.name}${business.gstin ? ` (${business.gstin})` : ''}`, margin, 68);
+  doc.text(`Customer: ${customer.name}${customer.companyName ? ` — ${customer.companyName}` : ''}`, margin, 83);
+  if (customer.gstin) doc.text(`Customer GSTIN: ${customer.gstin}`, margin, 98);
+
+  const custInvoices = invoices
+    .filter((i) => i.customerId === customer.id || i.customerName.toLowerCase() === customer.name.toLowerCase())
+    .filter((i) => i.status !== 'cancelled' && i.status !== 'draft')
+    .sort((a, b) => a.issueDate.localeCompare(b.issueDate));
+
+  const custPayments = payments
+    .filter((p) => p.status !== 'refunded' && p.status !== 'failed')
+    .filter((p) => p.customerId === customer.id || p.customerName.toLowerCase() === customer.name.toLowerCase());
+
+  const totalBilled = custInvoices.reduce((s, i) => s + i.grandTotalPaise, 0);
+  const totalPaid = custPayments.reduce((s, p) => s + p.amountPaise, 0);
+  const balanceDue = Math.max(0, totalBilled - totalPaid);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(
+    `Total Billed: ${currency} ${formatPlainAmount(totalBilled)}   |   Paid: ${currency} ${formatPlainAmount(totalPaid)}   |   Balance Due: ${currency} ${formatPlainAmount(balanceDue)}`,
+    margin,
+    122
+  );
+
+  const rows: Array<string[]> = [];
+  for (const inv of custInvoices) {
+    rows.push([
+      formatDateShort(inv.issueDate),
+      `Invoice ${inv.invoiceNumber}`,
+      inv.status.replace('_', ' ').toUpperCase(),
+      formatPlainAmount(inv.grandTotalPaise),
+      '—',
+    ]);
+  }
+  for (const pay of custPayments) {
+    rows.push([
+      formatDateShort(pay.paymentDate),
+      `Payment (${pay.method.replace('_', ' ')}) ${pay.reference || pay.invoiceNumber}`,
+      pay.status.toUpperCase(),
+      '—',
+      formatPlainAmount(pay.amountPaise),
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: 140,
+    margin: { left: margin, right: margin },
+    head: [['Date', 'Particulars', 'Status', `Debit (${currency})`, `Credit (${currency})`]],
+    body: rows,
+    headStyles: { fillColor: [20, 36, 58], fontSize: 9 },
+    bodyStyles: { fontSize: 8.5 },
+    columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' } },
+  });
+
+  doc.save(`statement_${customer.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
 }
 
 export function downloadReportPdf(

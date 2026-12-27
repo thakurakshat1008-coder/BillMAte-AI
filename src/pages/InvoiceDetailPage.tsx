@@ -3,7 +3,6 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Download, Printer, Share2, Edit, ArrowLeft, CreditCard, Ban, Mail, MessageCircle, Smartphone } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AppShell } from '../components/AppShell';
-import { ConfirmDialog } from '../components/UiPrimitives';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import {
@@ -14,7 +13,7 @@ import {
 } from '../services/storageService';
 import type { Invoice, PaymentMethod, PaymentRecord } from '../types/models';
 import { formatDateShort, formatMoney, getTodayIso, INVOICE_STATUS_META } from '../utils/formatters';
-import { calculateBalanceAndStatus, fromPaise, toPaise } from '../utils/invoiceMath';
+import { calculateBalanceAndStatus, canTransitionInvoiceStatus, fromPaise, toPaise } from '../utils/invoiceMath';
 import { amountToWords, buildBillShareText, buildUpiPaymentUri } from '../utils/amountWords';
 import { downloadInvoicePdf } from '../utils/pdfGenerator';
 
@@ -29,6 +28,8 @@ export function InvoiceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [showPayModal, setShowPayModal] = useState(false);
   const [showCancelDialog, setShowCancelDialog] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [creditNoteNumber, setCreditNoteNumber] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('upi');
   const [payRef, setPayRef] = useState('');
@@ -103,11 +104,20 @@ export function InvoiceDetailPage() {
 
   const handleCancel = async () => {
     if (!invoice) return;
+    if (!canTransitionInvoiceStatus(invoice.status, 'cancelled')) {
+      showToast('Cannot cancel', 'This invoice cannot be cancelled from its current status.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
-      await updateInvoiceStatus(invoice.id, 'cancelled', invoice.amountPaidPaise, invoice.balanceDuePaise);
+      await updateInvoiceStatus(invoice.id, 'cancelled', invoice.amountPaidPaise, invoice.balanceDuePaise, {
+        cancelReason: cancelReason.trim(),
+        creditNoteNumber: creditNoteNumber.trim(),
+      });
       showToast('Invoice cancelled', `${invoice.invoiceNumber} is now cancelled.`, 'info');
       setShowCancelDialog(false);
+      setCancelReason('');
+      setCreditNoteNumber('');
       await load();
     } finally {
       setSubmitting(false);
@@ -270,6 +280,14 @@ export function InvoiceDetailPage() {
             </div>
           </div>
 
+          {invoice.status === 'cancelled' && (invoice.cancelReason || invoice.creditNoteNumber) && (
+            <div className="mb-6 rounded-lg border border-[#E45858]/40 bg-[#FDF2F2] dark:bg-[#E45858]/10 px-4 py-2.5 text-xs text-[#991B1B] dark:text-[#FCA5A5]">
+              <strong>Cancelled Invoice</strong>
+              {invoice.creditNoteNumber ? ` · Credit Note: ${invoice.creditNoteNumber}` : ''}
+              {invoice.cancelReason ? ` · Reason: ${invoice.cancelReason}` : ''}
+            </div>
+          )}
+
           <div className="mb-8">
             <p className="text-xs font-semibold text-[#718096] mb-1">Bill To</p>
             <p className="text-base font-bold text-[#14243A] dark:text-white">{invoice.customerName}</p>
@@ -285,6 +303,7 @@ export function InvoiceDetailPage() {
               <thead className="text-xs text-white" style={{ backgroundColor: accent }}>
                 <tr>
                   <th className="px-3.5 py-2.5 font-semibold">Description</th>
+                  <th className="px-3 py-2.5 font-semibold">HSN/SAC</th>
                   <th className="px-3 py-2.5 font-semibold text-right">Qty</th>
                   <th className="px-3 py-2.5 font-semibold text-right">Rate</th>
                   <th className="px-3 py-2.5 font-semibold text-right">Disc</th>
@@ -296,6 +315,7 @@ export function InvoiceDetailPage() {
                 {invoice.items.map((item) => (
                   <tr key={item.id}>
                     <td className="px-3.5 py-3 text-[#172437] dark:text-slate-200">{item.description}</td>
+                    <td className="px-3 py-3 font-mono text-xs text-[#718096]">{item.hsnSac || '—'}</td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums">{item.quantity}</td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums">{formatMoney(item.unitPricePaise, business.currency)}</td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums">{item.discountPercent ? `${item.discountPercent}%` : '—'}</td>
@@ -381,6 +401,18 @@ export function InvoiceDetailPage() {
                 <div className="flex justify-between">
                   <span className="text-[#718096]">IGST</span>
                   <span className="font-mono tabular-nums">{formatMoney(invoice.igstPaise, business.currency)}</span>
+                </div>
+              )}
+              {(invoice.shippingChargesPaise || 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-[#718096]">Shipping Charges</span>
+                  <span className="font-mono tabular-nums">{formatMoney(invoice.shippingChargesPaise || 0, business.currency)}</span>
+                </div>
+              )}
+              {(invoice.additionalChargesPaise || 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-[#718096]">Additional Charges</span>
+                  <span className="font-mono tabular-nums">{formatMoney(invoice.additionalChargesPaise || 0, business.currency)}</span>
                 </div>
               )}
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-between font-bold text-base text-[#14243A] dark:text-white">
@@ -470,16 +502,43 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
-      <ConfirmDialog
-        open={showCancelDialog}
-        title="Cancel this invoice?"
-        description={`Invoice ${invoice.invoiceNumber} will be marked cancelled and cannot be edited further.`}
-        confirmLabel="Cancel invoice"
-        destructive
-        loading={submitting}
-        onConfirm={() => void handleCancel()}
-        onCancel={() => setShowCancelDialog(false)}
-      />
+      {showCancelDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 no-print" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2B] p-6 space-y-4">
+            <h2 className="text-lg font-bold text-[#14243A] dark:text-white">Cancel Invoice {invoice.invoiceNumber}?</h2>
+            <p className="text-xs text-[#718096]">
+              Cancelled invoices remain permanently in your audit log and cannot be edited further.
+            </p>
+            <div>
+              <label htmlFor="cn-no" className="block text-xs font-semibold mb-1">Credit Note # (optional)</label>
+              <input
+                id="cn-no"
+                value={creditNoteNumber}
+                onChange={(e) => setCreditNoteNumber(e.target.value)}
+                placeholder="e.g. CN-2026-001"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="cn-reason" className="block text-xs font-semibold mb-1">Reason for cancellation (optional)</label>
+              <textarea
+                id="cn-reason"
+                rows={2}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="e.g. Duplicate entry, order cancelled by customer..."
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowCancelDialog(false)} className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold">Keep Invoice</button>
+              <button type="button" disabled={submitting} onClick={() => void handleCancel()} className="px-4 py-2 rounded-lg bg-[#E45858] text-white text-xs font-semibold disabled:opacity-60">
+                {submitting ? 'Cancelling...' : 'Confirm Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

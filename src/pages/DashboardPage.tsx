@@ -28,19 +28,29 @@ import {
   Wallet,
   Download,
   Target,
+  Sparkles,
+  Percent,
 } from 'lucide-react';
 import { toPaise } from '../utils/invoiceMath';
+import {
+  generateCalculatedInsights,
+  isIsoInBounds,
+  resolveDateBounds,
+  type DateRangePreset,
+} from '../utils/analytics';
 import { AppShell } from '../components/AppShell';
 import { MetricCard, SectionCard, StatusDotLabel } from '../components/DesignSystem';
 import { EmptyState, TableSkeleton } from '../components/UiPrimitives';
 import { useAuth } from '../context/AuthContext';
 import {
+  listCustomers,
   listExpenses,
   listInvoices,
   listPayments,
+  listProducts,
   listReminders,
 } from '../services/storageService';
-import type { Expense, Invoice, PaymentRecord, ReminderRecord } from '../types/models';
+import type { Customer, Expense, Invoice, PaymentRecord, Product, ReminderRecord } from '../types/models';
 import {
   formatCompactNumber,
   formatDateShort,
@@ -70,10 +80,14 @@ export function DashboardPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [reminders, setReminders] = useState<ReminderRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<'monthly' | 'yearly'>('monthly');
-  const [range, setRange] = useState<'30d' | '90d' | '365d' | 'all'>('all');
+  const [range, setRange] = useState<DateRangePreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [goalPaise, setGoalPaise] = useState(0);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalInput, setGoalInput] = useState('');
@@ -137,17 +151,21 @@ export function DashboardPage() {
       }
       setLoading(true);
       try {
-        const [inv, pay, exp, rem] = await Promise.all([
+        const [inv, pay, exp, rem, cust, prod] = await Promise.all([
           listInvoices(business.id, business.ownerId),
           listPayments(business.id, business.ownerId),
           listExpenses(business.id, business.ownerId),
           listReminders(business.id, business.ownerId),
+          listCustomers(business.id, business.ownerId),
+          listProducts(business.id, business.ownerId),
         ]);
         if (!active) return;
         setInvoices(inv);
         setPayments(pay);
         setExpenses(exp);
         setReminders(rem);
+        setCustomers(cust);
+        setProducts(prod);
       } finally {
         if (active) setLoading(false);
       }
@@ -158,24 +176,22 @@ export function DashboardPage() {
     };
   }, [business, user]);
 
-  const cutoffIso = useMemo(() => {
-    if (range === 'all') return '';
-    const d = new Date();
-    d.setDate(d.getDate() - (range === '30d' ? 30 : range === '90d' ? 90 : 365));
-    return d.toISOString().slice(0, 10);
-  }, [range]);
+  const dateBounds = useMemo(
+    () => resolveDateBounds(range, customStart, customEnd),
+    [range, customStart, customEnd]
+  );
 
   const filteredInvoices = useMemo(
-    () => invoices.filter((i) => !cutoffIso || i.issueDate >= cutoffIso),
-    [invoices, cutoffIso]
+    () => invoices.filter((i) => isIsoInBounds(i.issueDate, dateBounds)),
+    [invoices, dateBounds]
   );
   const filteredPayments = useMemo(
-    () => payments.filter((p) => !cutoffIso || p.paymentDate >= cutoffIso),
-    [payments, cutoffIso]
+    () => payments.filter((p) => isIsoInBounds(p.paymentDate, dateBounds)),
+    [payments, dateBounds]
   );
   const filteredExpenses = useMemo(
-    () => expenses.filter((e) => !cutoffIso || e.date >= cutoffIso),
-    [expenses, cutoffIso]
+    () => expenses.filter((e) => isIsoInBounds(e.date, dateBounds)),
+    [expenses, dateBounds]
   );
 
   const metrics = useMemo(() => {
@@ -216,10 +232,12 @@ export function DashboardPage() {
     }
 
     const totalExpensesPaise = filteredExpenses.reduce((s, e) => s + e.amountPaise + e.taxPaise, 0);
+    const inputGstCreditPaise = filteredExpenses.reduce((s, e) => s + (e.taxPaise || 0), 0);
     const totalCollectedPaise = filteredPayments
       .filter((p) => p.status !== 'refunded' && p.status !== 'failed')
       .reduce((s, p) => s + p.amountPaise, 0);
     const netCashFlowPaise = totalCollectedPaise - totalExpensesPaise;
+    const netProfitEstimatePaise = totalRevenuePaise - totalExpensesPaise;
     const collectionRate =
       totalRevenuePaise > 0 ? Math.min(100, Math.round((totalCollectedPaise / totalRevenuePaise) * 100)) : 0;
 
@@ -281,8 +299,10 @@ export function DashboardPage() {
       paidCount,
       unpaidCount,
       totalExpensesPaise,
+      inputGstCreditPaise,
       totalCollectedPaise,
       netCashFlowPaise,
+      netProfitEstimatePaise,
       collectionRate,
       bucket1to15,
       bucket16to30,
@@ -298,26 +318,44 @@ export function DashboardPage() {
   }, [filteredInvoices, filteredExpenses, filteredPayments]);
 
   const chartData = useMemo(() => {
-    const buckets = new Map<string, { label: string; invoiced: number; collected: number }>();
+    const buckets = new Map<string, { label: string; invoiced: number; collected: number; expenses: number }>();
     const keyFor = (iso: string) => (period === 'yearly' ? iso.slice(0, 4) : iso.slice(0, 7));
 
     for (const inv of filteredInvoices) {
       if (inv.status === 'cancelled' || inv.status === 'draft') continue;
       const k = keyFor(inv.issueDate || getTodayIso());
-      const cur = buckets.get(k) || { label: k, invoiced: 0, collected: 0 };
+      const cur = buckets.get(k) || { label: k, invoiced: 0, collected: 0, expenses: 0 };
       cur.invoiced += Math.round(inv.grandTotalPaise) / 100;
       buckets.set(k, cur);
     }
     for (const pay of filteredPayments) {
       if (pay.status === 'refunded' || pay.status === 'failed') continue;
       const k = keyFor(pay.paymentDate || getTodayIso());
-      const cur = buckets.get(k) || { label: k, invoiced: 0, collected: 0 };
+      const cur = buckets.get(k) || { label: k, invoiced: 0, collected: 0, expenses: 0 };
       cur.collected += Math.round(pay.amountPaise) / 100;
+      buckets.set(k, cur);
+    }
+    for (const exp of filteredExpenses) {
+      const k = keyFor(exp.date || getTodayIso());
+      const cur = buckets.get(k) || { label: k, invoiced: 0, collected: 0, expenses: 0 };
+      cur.expenses += Math.round(exp.amountPaise + exp.taxPaise) / 100;
       buckets.set(k, cur);
     }
 
     return Array.from(buckets.values()).sort((a, b) => a.label.localeCompare(b.label)).slice(-12);
-  }, [filteredInvoices, filteredPayments, period]);
+  }, [filteredInvoices, filteredPayments, filteredExpenses, period]);
+
+  const insights = useMemo(
+    () =>
+      generateCalculatedInsights({
+        invoices: filteredInvoices,
+        payments: filteredPayments,
+        expenses: filteredExpenses,
+        products,
+        currency: business?.currency || 'INR',
+      }),
+    [filteredInvoices, filteredPayments, filteredExpenses, products, business?.currency]
+  );
 
   const overdueList = useMemo(() => {
     const today = getTodayIso();
@@ -379,22 +417,40 @@ export function DashboardPage() {
       {/* Controls & Quick Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#111A2B]">
-            {(['30d', '90d', '365d', 'all'] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRange(r)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  range === r
-                    ? 'bg-[#14243A] dark:bg-[#12A878] text-white shadow-sm'
-                    : 'text-[#475569] dark:text-slate-400 hover:text-[#14243A] dark:hover:text-white'
-                }`}
-              >
-                {r === 'all' ? 'All time' : r === '30d' ? '30 days' : r === '90d' ? '90 days' : '1 year'}
-              </button>
-            ))}
-          </div>
+          <select
+            value={range}
+            onChange={(e) => setRange(e.target.value as DateRangePreset)}
+            aria-label="Select dashboard date range"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-3 py-2 text-xs font-semibold text-[#14243A] dark:text-white"
+          >
+            <option value="all">All time</option>
+            <option value="today">Today</option>
+            <option value="this_week">This week</option>
+            <option value="this_month">This month</option>
+            <option value="last_month">Last month</option>
+            <option value="last_3_months">Last 3 months</option>
+            <option value="this_fy">This Indian FY (Apr–Mar)</option>
+            <option value="custom">Custom range</option>
+          </select>
+          {range === 'custom' && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                aria-label="Custom start date"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-2.5 py-1.5 text-xs"
+              />
+              <span className="text-xs text-[#718096]">→</span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                aria-label="Custom end date"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-2.5 py-1.5 text-xs"
+              />
+            </div>
+          )}
           <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#111A2B]">
             {(['monthly', 'yearly'] as const).map((p) => (
               <button
@@ -474,14 +530,86 @@ export function DashboardPage() {
           loading={loading}
         />
         <MetricCard
-          label="Net Cash Flow"
-          value={formatCompactNumber(metrics.netCashFlowPaise, currency)}
+          label="Net Profit Estimate"
+          value={formatCompactNumber(metrics.netProfitEstimatePaise, currency)}
           sublabel={`Expenses: ${formatCompactNumber(metrics.totalExpensesPaise, currency)}`}
           icon={<Wallet className="w-4 h-4" />}
-          tone={metrics.netCashFlowPaise >= 0 ? 'emerald' : 'danger'}
+          tone={metrics.netProfitEstimatePaise >= 0 ? 'emerald' : 'danger'}
           loading={loading}
         />
       </div>
+
+      {/* Secondary KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-medium text-[#718096]">GST Output Tax</p>
+            <p className="text-sm font-bold font-mono tabular-nums text-[#14243A] dark:text-white mt-0.5">
+              {formatCompactNumber(metrics.totalTaxPaise, currency)}
+            </p>
+          </div>
+          <Percent className="w-4 h-4 text-[#12A878]" />
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-medium text-[#718096]">GST Input Credit (Est.)</p>
+            <p className="text-sm font-bold font-mono tabular-nums text-[#12A878] mt-0.5">
+              {formatCompactNumber(metrics.inputGstCreditPaise, currency)}
+            </p>
+          </div>
+          <Receipt className="w-4 h-4 text-[#12A878]" />
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-medium text-[#718096]">Total Customers</p>
+            <p className="text-sm font-bold font-mono tabular-nums text-[#14243A] dark:text-white mt-0.5">
+              {customers.length}
+            </p>
+          </div>
+          <Users className="w-4 h-4 text-[#718096]" />
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] px-4 py-3 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-medium text-[#718096]">Total Invoices</p>
+            <p className="text-sm font-bold font-mono tabular-nums text-[#14243A] dark:text-white mt-0.5">
+              {filteredInvoices.length}
+            </p>
+          </div>
+          <FileText className="w-4 h-4 text-[#718096]" />
+        </div>
+      </div>
+
+      {/* Deterministic Calculated Insights Strip */}
+      {insights.length > 0 && (
+        <div className="mb-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2B] p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#12A878]" />
+              <h2 className="text-sm font-bold text-[#14243A] dark:text-white">Calculated Business Insights</h2>
+              <span className="text-[11px] text-[#718096]">(Live workspace math)</span>
+            </div>
+            <Link to="/app/copilot" className="text-xs font-semibold text-[#12A878] hover:underline whitespace-nowrap">
+              Open AI Copilot →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {insights.slice(0, 3).map((ins) => (
+              <div
+                key={ins.id}
+                className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1220]/70 p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs font-bold text-[#14243A] dark:text-white">{ins.title}</p>
+                  {ins.metric && (
+                    <span className="text-xs font-mono font-bold text-[#12A878] shrink-0">{ins.metric}</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#718096] mt-1">{ins.detail}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Monthly Collection Goal */}
       {(() => {
@@ -622,13 +750,13 @@ export function DashboardPage() {
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         <SectionCard
-          title={`Invoiced Revenue (${period})`}
-          description="Total billed amount by period"
+          title={`Revenue vs Expenses (${period})`}
+          description="Billed revenue compared with logged expenses"
           padded
         >
           {chartData.length === 0 ? (
             <div className="h-60 flex items-center justify-center text-xs text-[#718096] dark:text-slate-400">
-              Create your first sent invoice to view revenue trends.
+              Create your first sent invoice or expense to view trends.
             </div>
           ) : (
             <div className="h-60">
@@ -646,6 +774,7 @@ export function DashboardPage() {
                     }}
                   />
                   <Bar dataKey="invoiced" name="Invoiced" fill="#14243A" radius={[6, 6, 0, 0]} animationDuration={650} />
+                  <Bar dataKey="expenses" name="Expenses" fill="#E45858" radius={[6, 6, 0, 0]} animationDuration={650} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

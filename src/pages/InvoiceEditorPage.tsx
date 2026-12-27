@@ -11,7 +11,7 @@ import {
   listProducts,
   saveInvoice,
 } from '../services/storageService';
-import type { Customer, InvoiceStatus, Product, TaxMode } from '../types/models';
+import type { Customer, InvoiceStatus, InvoiceTemplateId, Product, TaxMode } from '../types/models';
 import {
   calculateBalanceAndStatus,
   calculateInvoiceTotals,
@@ -28,6 +28,7 @@ function makeEmptyLine(): LineItemDraft {
   return {
     id: generateDocId('ln'),
     description: '',
+    hsnSac: '',
     quantity: 1,
     unitPricePaise: 0,
     discountPercent: 0,
@@ -64,6 +65,9 @@ export function InvoiceEditorPage() {
   const [customerGstin, setCustomerGstin] = useState('');
 
   const [lines, setLines] = useState<LineItemDraft[]>([makeEmptyLine()]);
+  const [templateId, setTemplateId] = useState<InvoiceTemplateId>('modern');
+  const [shippingCharges, setShippingCharges] = useState('0');
+  const [additionalCharges, setAdditionalCharges] = useState('0');
   const [notes, setNotes] = useState('');
   const [paymentTerms, setPaymentTerms] = useState('');
   const [bankDetails, setBankDetails] = useState('');
@@ -111,12 +115,16 @@ export function InvoiceEditorPage() {
                 id: it.id || generateDocId('ln'),
                 productId: it.productId,
                 description: it.description,
+                hsnSac: it.hsnSac || '',
                 quantity: it.quantity,
                 unitPricePaise: it.unitPricePaise,
                 discountPercent: it.discountPercent,
                 taxRatePercent: it.taxRatePercent,
               }))
             );
+            setTemplateId(existing.templateId || business.invoiceTemplate || 'modern');
+            setShippingCharges(String(fromPaise(existing.shippingChargesPaise || 0)));
+            setAdditionalCharges(String(fromPaise(existing.additionalChargesPaise || 0)));
             setNotes(existing.notes || '');
             setPaymentTerms(existing.paymentTerms || '');
             setBankDetails(existing.bankDetails || '');
@@ -125,6 +133,7 @@ export function InvoiceEditorPage() {
           }
         } else {
           setInvoiceNumber(formatInvoiceNumber(business.invoicePrefix, business.nextInvoiceSeq));
+          setTemplateId(business.invoiceTemplate || 'modern');
           setPaymentTerms(business.paymentTerms || 'Payment due within 14 days of invoice date.');
           setBankDetails(
             [
@@ -145,7 +154,17 @@ export function InvoiceEditorPage() {
     void load();
   }, [business, id, isEdit]);
 
-  const totals = useMemo(() => calculateInvoiceTotals(lines, taxMode), [lines, taxMode]);
+  const shippingChargesPaise = Math.max(0, toPaise(shippingCharges));
+  const additionalChargesPaise = Math.max(0, toPaise(additionalCharges));
+  const totals = useMemo(
+    () =>
+      calculateInvoiceTotals(lines, taxMode, {
+        shippingChargesPaise,
+        additionalChargesPaise,
+      }),
+    [lines, taxMode, shippingChargesPaise, additionalChargesPaise]
+  );
+  const isLocked = isEdit && (status === 'cancelled' || status === 'paid');
   const currency = business?.currency || 'INR';
 
   const handleSelectCustomer = (cid: string) => {
@@ -172,6 +191,7 @@ export function InvoiceEditorPage() {
               ...l,
               productId: prod.id,
               description: prod.name,
+              hsnSac: prod.hsnSac || '',
               unitPricePaise: prod.sellingPricePaise,
               taxRatePercent: prod.taxRatePercent,
             }
@@ -211,7 +231,15 @@ export function InvoiceEditorPage() {
       return;
     }
 
-    const computed = calculateInvoiceTotals(validLines, taxMode);
+    if (isLocked) {
+      setError('Paid or cancelled invoices are locked to preserve accounting integrity.');
+      return;
+    }
+
+    const computed = calculateInvoiceTotals(validLines, taxMode, {
+      shippingChargesPaise,
+      additionalChargesPaise,
+    });
     const bal = calculateBalanceAndStatus(computed.grandTotalPaise, amountPaidPaise, dueDate, saveAs);
 
     setSaving(true);
@@ -241,9 +269,12 @@ export function InvoiceEditorPage() {
           sgstPaise: computed.sgstPaise,
           igstPaise: computed.igstPaise,
           totalTaxPaise: computed.totalTaxPaise,
+          shippingChargesPaise: computed.shippingChargesPaise,
+          additionalChargesPaise: computed.additionalChargesPaise,
           grandTotalPaise: computed.grandTotalPaise,
           amountPaidPaise,
           balanceDuePaise: bal.balanceDuePaise,
+          templateId,
           notes,
           paymentTerms,
           bankDetails,
@@ -289,6 +320,11 @@ export function InvoiceEditorPage() {
         <div className="py-12 text-center text-sm text-[#718096]">Loading editor...</div>
       ) : (
         <form onSubmit={(e) => void handleSubmit(e, status)} className="space-y-6">
+          {isLocked && (
+            <div role="alert" className="rounded-lg border border-[#E8A23B]/40 bg-[#FEF6E8] dark:bg-[#E8A23B]/10 px-4 py-3 text-xs text-[#7D4F09] dark:text-[#F4C46A]">
+              This invoice is <strong>{status}</strong> and locked to protect accounting integrity. Create a new invoice or record a refund on the Payments page instead.
+            </div>
+          )}
           {error && (
             <div role="alert" className="rounded-lg border border-[#E45858]/40 bg-[#E45858]/10 px-4 py-3 text-sm text-[#C53030] dark:text-[#FCA5A5]">
               {error}
@@ -367,6 +403,21 @@ export function InvoiceEditorPage() {
                     <option value="yearly">Yearly</option>
                   </select>
                 )}
+              </div>
+              <div>
+                <label htmlFor="inv-template" className="block text-xs font-semibold mb-1">PDF Template</label>
+                <select
+                  id="inv-template"
+                  value={templateId}
+                  onChange={(e) => setTemplateId(e.target.value as InvoiceTemplateId)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm"
+                >
+                  <option value="modern">Modern</option>
+                  <option value="minimal">Minimal</option>
+                  <option value="corporate">Corporate</option>
+                  <option value="gst_detailed">GST Detailed (HSN/SAC)</option>
+                  <option value="freelancer">Freelancer</option>
+                </select>
               </div>
             </section>
 
@@ -461,12 +512,13 @@ export function InvoiceEditorPage() {
               <table className="w-full text-sm min-w-[780px]">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs text-[#718096]">
-                    <th className="py-2 pr-2 font-semibold w-[36%]">Item / Description</th>
-                    <th className="py-2 px-2 font-semibold w-[10%] text-right">Qty</th>
-                    <th className="py-2 px-2 font-semibold w-[15%] text-right">Unit Price</th>
-                    <th className="py-2 px-2 font-semibold w-[10%] text-right">Disc %</th>
-                    <th className="py-2 px-2 font-semibold w-[10%] text-right">GST %</th>
-                    <th className="py-2 px-2 font-semibold w-[14%] text-right">Total</th>
+                    <th className="py-2 pr-2 font-semibold w-[28%]">Item / Description</th>
+                    <th className="py-2 px-2 font-semibold w-[11%]">HSN / SAC</th>
+                    <th className="py-2 px-2 font-semibold w-[9%] text-right">Qty</th>
+                    <th className="py-2 px-2 font-semibold w-[14%] text-right">Unit Price</th>
+                    <th className="py-2 px-2 font-semibold w-[9%] text-right">Disc %</th>
+                    <th className="py-2 px-2 font-semibold w-[9%] text-right">GST %</th>
+                    <th className="py-2 px-2 font-semibold w-[15%] text-right">Total</th>
                     <th className="py-2 pl-2 w-[5%]" />
                   </tr>
                 </thead>
@@ -505,15 +557,29 @@ export function InvoiceEditorPage() {
                         </td>
                         <td className="py-2.5 px-2 align-top">
                           <input
+                            value={line.hsnSac || ''}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((l) => (l.id === line.id ? { ...l, hsnSac: e.target.value.toUpperCase() } : l))
+                              )
+                            }
+                            placeholder="998314"
+                            aria-label={`HSN or SAC code row ${idx + 1}`}
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-2 py-1.5 text-xs font-mono uppercase"
+                          />
+                        </td>
+                        <td className="py-2.5 px-2 align-top">
+                          <input
                             type="number"
                             min="0"
                             step="any"
                             value={line.quantity}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
                               setLines((prev) =>
-                                prev.map((l) => (l.id === line.id ? { ...l, quantity: Number(e.target.value) } : l))
-                              )
-                            }
+                                prev.map((l) => (l.id === line.id ? { ...l, quantity: Number.isFinite(n) ? n : 0 } : l))
+                              );
+                            }}
                             aria-label={`Quantity row ${idx + 1}`}
                             className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-2 py-1.5 text-sm text-right font-mono tabular-nums"
                           />
@@ -656,6 +722,30 @@ export function InvoiceEditorPage() {
                   <span className="font-mono tabular-nums">{formatMoney(totals.igstPaise, currency)}</span>
                 </div>
               )}
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="inv-shipping" className="text-[#718096]">Shipping Charges</label>
+                <input
+                  id="inv-shipping"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={shippingCharges}
+                  onChange={(e) => setShippingCharges(e.target.value)}
+                  className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-2.5 py-1 text-right text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="inv-additional" className="text-[#718096]">Additional Charges</label>
+                <input
+                  id="inv-additional"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={additionalCharges}
+                  onChange={(e) => setAdditionalCharges(e.target.value)}
+                  className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-2.5 py-1 text-right text-xs font-mono tabular-nums"
+                />
+              </div>
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-between text-base font-bold text-[#14243A] dark:text-white">
                 <span>Grand Total</span>
                 <span className="font-mono tabular-nums">{formatMoney(totals.grandTotalPaise, currency)}</span>
@@ -664,7 +754,7 @@ export function InvoiceEditorPage() {
               <div className="pt-4 flex flex-col gap-2">
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || isLocked}
                   className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#14243A] dark:bg-[#12A878] text-white text-sm font-semibold hover:bg-[#1D3250] dark:hover:bg-[#0E8E65] disabled:opacity-60"
                 >
                   {saving && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -672,9 +762,9 @@ export function InvoiceEditorPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || isLocked}
                   onClick={(e) => void handleSubmit(e, 'draft')}
-                  className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-[#172437] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-[#172437] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
                 >
                   Save as Draft
                 </button>

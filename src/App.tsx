@@ -33,6 +33,7 @@ import { IntegrationsPage } from './pages/IntegrationsPage';
 import { SubscriptionPage } from './pages/SubscriptionPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
+import { CopilotPage } from './pages/CopilotPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authReady } = useAuth();
@@ -131,6 +132,14 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <InvoiceEditorPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/app/copilot"
+                  element={
+                    <ProtectedRoute>
+                      <CopilotPage />
                     </ProtectedRoute>
                   }
                 />

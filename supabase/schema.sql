@@ -13,7 +13,7 @@ create table if not exists public.user_profiles (
   default_business_id text,
   onboarding_step integer not null default 1,
   onboarding_completed boolean not null default false,
-  theme text not null default 'light' check (theme in ('light', 'dark')),
+  theme text not null default 'light' check (theme in ('light', 'dark', 'system')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -36,6 +36,8 @@ create table if not exists public.businesses (
   invoice_prefix text not null default 'BM',
   next_invoice_seq integer not null default 1,
   invoice_color text not null default '#14243A',
+  invoice_template text not null default 'modern' check (invoice_template in ('minimal', 'modern', 'corporate', 'gst_detailed', 'freelancer')),
+  allow_negative_stock boolean not null default false,
   invoice_footer text not null default 'Thank you for your business.',
   bank_name text not null default '',
   account_number text not null default '',
@@ -102,8 +104,11 @@ create table if not exists public.customers (
   email text not null default '',
   phone text not null default '',
   billing_address text not null default '',
+  shipping_address text not null default '',
   state text not null default '',
   gstin text not null default '',
+  category text not null default '',
+  credit_limit_paise bigint not null default 0,
   notes text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -118,10 +123,16 @@ create table if not exists public.products (
   name text not null,
   description text not null default '',
   sku text not null default '',
+  hsn_sac text not null default '',
+  item_type text not null default 'product' check (item_type in ('product', 'service')),
   category text not null default '',
+  purchase_price_paise bigint not null default 0,
   selling_price_paise bigint not null default 0,
   tax_rate_percent numeric(6,2) not null default 0,
   unit text not null default 'pcs',
+  track_inventory boolean not null default false,
+  stock_quantity numeric(14,3) not null default 0,
+  low_stock_threshold numeric(14,3) not null default 5,
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -153,9 +164,14 @@ create table if not exists public.invoices (
   sgst_paise bigint not null default 0,
   igst_paise bigint not null default 0,
   total_tax_paise bigint not null default 0,
+  shipping_charges_paise bigint not null default 0,
+  additional_charges_paise bigint not null default 0,
   grand_total_paise bigint not null default 0,
   amount_paid_paise bigint not null default 0,
   balance_due_paise bigint not null default 0,
+  template_id text not null default 'modern' check (template_id in ('minimal', 'modern', 'corporate', 'gst_detailed', 'freelancer')),
+  cancel_reason text not null default '',
+  credit_note_number text not null default '',
   notes text not null default '',
   payment_terms text not null default '',
   bank_details text not null default '',
@@ -166,6 +182,7 @@ create table if not exists public.invoices (
 );
 create index if not exists idx_invoices_biz_owner on public.invoices(business_id, owner_id);
 create index if not exists idx_invoices_issue_date on public.invoices(issue_date desc);
+create unique index if not exists idx_invoices_biz_number_unique on public.invoices(business_id, upper(invoice_number));
 
 -- 9. Payments
 create table if not exists public.payments (
@@ -196,11 +213,14 @@ create table if not exists public.expenses (
   title text not null,
   category text not null default '',
   vendor text not null default '',
+  vendor_gstin text not null default '',
   amount_paise bigint not null default 0,
   tax_paise bigint not null default 0,
   date text not null,
   payment_method text not null default '',
   reference text not null default '',
+  recurring boolean not null default false,
+  approval_status text not null default 'approved' check (approval_status in ('approved', 'pending', 'rejected')),
   notes text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -386,7 +406,10 @@ create policy "owners_read_audit_logs" on public.audit_logs
   );
 drop policy if exists "actors_insert_audit_logs" on public.audit_logs;
 create policy "actors_insert_audit_logs" on public.audit_logs
-  for insert with check (actor_uid = auth.uid()::text);
+  for insert with check (
+    actor_uid = auth.uid()::text
+    and exists (select 1 from public.businesses b where b.id = business_id and b.owner_id = auth.uid()::text)
+  );
 
 -- plan_configs: public read-only
 drop policy if exists "public_read_plan_configs" on public.plan_configs;

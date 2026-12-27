@@ -21,6 +21,8 @@ import {
   Moon,
   ArrowRight,
   CornerDownLeft,
+  Sparkles,
+  Percent,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
@@ -42,7 +44,7 @@ export function CommandPalette({
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const { theme, toggleTheme } = useTheme();
+  const { resolvedTheme, toggleTheme } = useTheme();
   const { isAdmin } = useAuth();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -55,26 +57,28 @@ export function CommandPalette({
     };
     const base: CommandItem[] = [
       { id: 'new-inv', label: 'Create New Invoice', group: 'Quick Actions', keywords: 'add bill gst create', icon: Plus, action: go('/app/invoices/new') },
+      { id: 'copilot', label: 'BillMate AI Copilot', group: 'Quick Actions', keywords: 'ai assistant chat insights ask', icon: Sparkles, action: go('/app/copilot') },
       { id: 'scan', label: 'Scan Supplier Bill (AI)', group: 'Quick Actions', keywords: 'ocr camera pdf upload', icon: ScanLine, action: go('/app/scanner') },
-      { id: 'theme', label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`, group: 'Quick Actions', keywords: 'theme appearance color', icon: theme === 'dark' ? Sun : Moon, action: () => { toggleTheme(); onClose(); } },
+      { id: 'theme', label: `Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} Mode`, group: 'Quick Actions', keywords: 'theme appearance color', icon: resolvedTheme === 'dark' ? Sun : Moon, action: () => { toggleTheme(); onClose(); } },
       { id: 'dash', label: 'Dashboard', group: 'Navigate', keywords: 'home kpi overview cash flow', icon: LayoutDashboard, action: go('/app/dashboard') },
       { id: 'inv', label: 'Invoices', group: 'Navigate', keywords: 'bills sales recurring', icon: FileText, action: go('/app/invoices') },
       { id: 'cust', label: 'Customers', group: 'Navigate', keywords: 'crm clients ledger balance', icon: Users, action: go('/app/customers') },
-      { id: 'prod', label: 'Products & Services', group: 'Navigate', keywords: 'catalog sku items price', icon: Package, action: go('/app/products') },
-      { id: 'pay', label: 'Payments', group: 'Navigate', keywords: 'receipts upi razorpay bank', icon: CreditCard, action: go('/app/payments') },
-      { id: 'exp', label: 'Expenses', group: 'Navigate', keywords: 'costs spending vendor', icon: Receipt, action: go('/app/expenses') },
+      { id: 'prod', label: 'Products & Services', group: 'Navigate', keywords: 'catalog sku items price hsn stock', icon: Package, action: go('/app/products') },
+      { id: 'pay', label: 'Payments', group: 'Navigate', keywords: 'receipts upi razorpay bank refund', icon: CreditCard, action: go('/app/payments') },
+      { id: 'exp', label: 'Expenses', group: 'Navigate', keywords: 'costs spending vendor itc', icon: Receipt, action: go('/app/expenses') },
+      { id: 'gst', label: 'GST & Tax Workspace', group: 'Navigate', keywords: 'gstr hsn sac cgst sgst igst tax', icon: Percent, action: go('/app/reports?tab=gst') },
       { id: 'rem', label: 'Reminders', group: 'Navigate', keywords: 'email whatsapp overdue follow up', icon: BellRing, action: go('/app/reminders') },
-      { id: 'rep', label: 'Reports & Tax (GST)', group: 'Navigate', keywords: 'analytics export csv pdf', icon: BarChart3, action: go('/app/reports') },
+      { id: 'rep', label: 'Reports & Analytics', group: 'Navigate', keywords: 'analytics export csv pdf profit loss', icon: BarChart3, action: go('/app/reports') },
       { id: 'team', label: 'Team Members', group: 'Workspace', keywords: 'roles invite staff', icon: UserPlus, action: go('/app/team') },
       { id: 'int', label: 'Integrations', group: 'Workspace', keywords: 'api resend whatsapp razorpay', icon: Plug, action: go('/app/integrations') },
       { id: 'sub', label: 'Plan & Usage', group: 'Workspace', keywords: 'free billing limits', icon: Crown, action: go('/app/subscription') },
-      { id: 'set', label: 'Settings', group: 'Workspace', keywords: 'profile logo bank upi export', icon: Settings, action: go('/app/settings') },
+      { id: 'set', label: 'Settings', group: 'Workspace', keywords: 'profile logo bank upi export appearance', icon: Settings, action: go('/app/settings') },
     ];
     if (isAdmin) {
       base.push({ id: 'admin', label: 'Platform Admin Console', group: 'Workspace', keywords: 'operations tickets audit', icon: Shield, action: go('/admin') });
     }
     return base;
-  }, [navigate, onClose, theme, toggleTheme, isAdmin]);
+  }, [navigate, onClose, resolvedTheme, toggleTheme, isAdmin]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -11,6 +11,9 @@ export type ReminderChannel = 'email' | 'whatsapp';
 export type ReminderTemplateType = 'before_due' | 'after_due';
 export type ReminderStatus = 'scheduled' | 'not_sent_unconfigured' | 'sent' | 'cancelled';
 
+export type InvoiceTemplateId = 'minimal' | 'modern' | 'corporate' | 'gst_detailed' | 'freelancer';
+export type ExpenseApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -19,7 +22,7 @@ export interface UserProfile {
   defaultBusinessId?: string;
   onboardingStep: number;
   onboardingCompleted: boolean;
-  theme: 'light' | 'dark';
+  theme: 'light' | 'dark' | 'system';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -42,6 +45,8 @@ export interface Business {
   nextInvoiceSeq: number;
   invoiceColor?: string;
   invoiceFooter?: string;
+  invoiceTemplate?: InvoiceTemplateId;
+  allowNegativeStock?: boolean;
   bankName?: string;
   accountNumber?: string;
   ifscCode?: string;
@@ -74,8 +79,11 @@ export interface Customer {
   email: string;
   phone: string;
   billingAddress?: string;
+  shippingAddress?: string;
   state?: string;
   gstin?: string;
+  category?: string;
+  creditLimitPaise?: number;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -88,10 +96,16 @@ export interface Product {
   name: string;
   description?: string;
   sku?: string;
+  hsnSac?: string;
+  itemType?: 'product' | 'service';
   category?: string;
   sellingPricePaise: number;
+  purchasePricePaise?: number;
   taxRatePercent: number;
   unit: string;
+  trackInventory?: boolean;
+  stockQuantity?: number;
+  lowStockThreshold?: number;
   active: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -100,6 +114,7 @@ export interface Product {
 export interface InvoiceLineItem {
   id: string;
   productId?: string;
+  hsnSac?: string;
   description: string;
   quantity: number;
   unitPricePaise: number;
@@ -128,6 +143,7 @@ export interface Invoice {
   dueDate: string;
   status: InvoiceStatus;
   taxMode: TaxMode;
+  templateId?: InvoiceTemplateId;
   items: InvoiceLineItem[];
   subtotalPaise: number;
   discountPaise: number;
@@ -135,10 +151,14 @@ export interface Invoice {
   cgstPaise: number;
   sgstPaise: number;
   igstPaise: number;
+  shippingChargesPaise?: number;
+  additionalChargesPaise?: number;
   totalTaxPaise: number;
   grandTotalPaise: number;
   amountPaidPaise: number;
   balanceDuePaise: number;
+  cancelReason?: string;
+  creditNoteNumber?: string;
   notes?: string;
   paymentTerms?: string;
   bankDetails?: string;
@@ -174,11 +194,14 @@ export interface Expense {
   title: string;
   category: string;
   vendor: string;
+  vendorGstin?: string;
   amountPaise: number;
   taxPaise: number;
   date: string;
   paymentMethod?: string;
   reference?: string;
+  recurring?: boolean;
+  approvalStatus?: ExpenseApprovalStatus;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -277,21 +300,29 @@ export interface PlanConfig {
 export interface ScannedInvoiceResult {
   vendorName: string;
   vendorGstin: string;
+  customerName?: string;
   invoiceNumber: string;
   invoiceDate: string;
   dueDate: string;
   currency: string;
   items: Array<{
     description: string;
+    hsnSac?: string;
     quantity: number;
     unitPrice: number;
+    discountPercent?: number;
     taxRatePercent: number;
     amount: number;
   }>;
   subtotal: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
   taxAmount: number;
   totalAmount: number;
+  paymentDetails?: string;
   confidence: 'high' | 'medium' | 'low';
+  uncertainFields?: string[];
   notes: string;
   validation: {
     calculatedSubtotal: number;

@@ -50,6 +50,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Compact density option controlled via Settings -> Appearance */
+:root[data-density="compact"] main {
+  padding: 1rem 1.25rem;
+}
+:root[data-density="compact"] table th,
+:root[data-density="compact"] table td {
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
+}
+
 /* Subtle architectural crossing grid background for hero / feature surfaces */
 .bg-subtle-grid {
   background-image:

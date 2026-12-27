@@ -3,11 +3,17 @@ import type { InvoiceLineItem, InvoiceStatus, TaxMode } from '../types/models';
 export interface LineItemDraft {
   id: string;
   productId?: string;
+  hsnSac?: string;
   description: string;
   quantity: number;
   unitPricePaise: number;
   discountPercent: number;
   taxRatePercent: number;
+}
+
+export interface InvoiceChargesOptions {
+  shippingChargesPaise?: number;
+  additionalChargesPaise?: number;
 }
 
 export interface InvoiceTotals {
@@ -18,6 +24,8 @@ export interface InvoiceTotals {
   cgstPaise: number;
   sgstPaise: number;
   igstPaise: number;
+  shippingChargesPaise: number;
+  additionalChargesPaise: number;
   totalTaxPaise: number;
   grandTotalPaise: number;
 }
@@ -69,6 +77,7 @@ export function calculateLineItem(draft: LineItemDraft, taxMode: TaxMode): Invoi
   return {
     id: draft.id,
     productId: draft.productId,
+    hsnSac: draft.hsnSac ? draft.hsnSac.trim().toUpperCase().slice(0, 16) : undefined,
     description: draft.description,
     quantity: qtyMilli / 1000,
     unitPricePaise: unitPaise,
@@ -87,12 +96,18 @@ export function calculateLineItem(draft: LineItemDraft, taxMode: TaxMode): Invoi
  * Splits tax evenly between CGST and SGST for intra-state supply (assigning any
  * odd 1-paisa remainder to CGST so CGST + SGST === totalTaxPaise strictly).
  */
-export function calculateInvoiceTotals(drafts: LineItemDraft[], taxMode: TaxMode): InvoiceTotals {
+export function calculateInvoiceTotals(
+  drafts: LineItemDraft[],
+  taxMode: TaxMode,
+  charges?: InvoiceChargesOptions
+): InvoiceTotals {
   const items = drafts.map((d) => calculateLineItem(d, taxMode));
   const subtotalPaise = items.reduce((sum, i) => sum + i.lineSubtotalPaise, 0);
   const discountPaise = items.reduce((sum, i) => sum + i.lineDiscountPaise, 0);
   const taxablePaise = items.reduce((sum, i) => sum + i.lineTaxablePaise, 0);
   const totalTaxPaise = items.reduce((sum, i) => sum + i.lineTaxPaise, 0);
+  const shippingChargesPaise = Math.max(0, Math.round(Number(charges?.shippingChargesPaise || 0) || 0));
+  const additionalChargesPaise = Math.max(0, Math.round(Number(charges?.additionalChargesPaise || 0) || 0));
 
   let cgstPaise = 0;
   let sgstPaise = 0;
@@ -105,7 +120,7 @@ export function calculateInvoiceTotals(drafts: LineItemDraft[], taxMode: TaxMode
     igstPaise = totalTaxPaise;
   }
 
-  const grandTotalPaise = taxablePaise + totalTaxPaise;
+  const grandTotalPaise = taxablePaise + totalTaxPaise + shippingChargesPaise + additionalChargesPaise;
 
   return {
     items,
@@ -115,9 +130,55 @@ export function calculateInvoiceTotals(drafts: LineItemDraft[], taxMode: TaxMode
     cgstPaise,
     sgstPaise,
     igstPaise,
+    shippingChargesPaise,
+    additionalChargesPaise,
     totalTaxPaise,
     grandTotalPaise,
   };
+}
+
+const ALLOWED_STATUS_TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
+  draft: ['draft', 'sent', 'partially_paid', 'paid', 'overdue', 'cancelled'],
+  sent: ['sent', 'partially_paid', 'paid', 'overdue', 'cancelled'],
+  partially_paid: ['partially_paid', 'paid', 'overdue', 'cancelled'],
+  overdue: ['overdue', 'partially_paid', 'paid', 'cancelled'],
+  paid: ['paid', 'partially_paid', 'sent', 'overdue'], // only via verified refund recalculation
+  cancelled: ['cancelled'], // terminal state — never silently reopen
+};
+
+export function canTransitionInvoiceStatus(from: InvoiceStatus, to: InvoiceStatus): boolean {
+  return ALLOWED_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export function recalculateInvoiceFromPayments(
+  grandTotalPaise: number,
+  payments: Array<{ amountPaise: number; status: 'recorded' | 'verified' | 'refunded' | 'failed' }>,
+  dueDate: string,
+  currentStatus: InvoiceStatus,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): { amountPaidPaise: number; balanceDuePaise: number; status: InvoiceStatus } {
+  const amountPaidPaise = payments
+    .filter((p) => p.status === 'recorded' || p.status === 'verified')
+    .reduce((sum, p) => sum + Math.max(0, Math.round(p.amountPaise || 0)), 0);
+
+  const safeBaseStatus: InvoiceStatus =
+    currentStatus === 'paid' && amountPaidPaise < grandTotalPaise
+      ? amountPaidPaise > 0
+        ? 'partially_paid'
+        : dueDate && dueDate < todayIso
+          ? 'overdue'
+          : 'sent'
+      : currentStatus;
+
+  const { balanceDuePaise, status } = calculateBalanceAndStatus(
+    grandTotalPaise,
+    amountPaidPaise,
+    dueDate,
+    safeBaseStatus,
+    todayIso
+  );
+
+  return { amountPaidPaise, balanceDuePaise, status };
 }
 
 export function resolveTaxMode(businessState?: string, customerState?: string): TaxMode {

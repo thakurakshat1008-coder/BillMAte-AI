@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import {
+  BoundedIdempotencySet,
   SlidingWindowRateLimiter,
+  isAllowedOrigin,
+  validateCopilotPayload,
   validateExtractedInvoiceTotals,
   validateScanPayload,
   verifyRazorpayOrderPaymentSignature,
@@ -21,12 +24,14 @@ const PORT = Number(process.env.PORT || 3000);
 
 // Rate limiters for sensitive routes
 const scanLimiter = new SlidingWindowRateLimiter(12, 60_000);
+const copilotLimiter = new SlidingWindowRateLimiter(20, 60_000);
 const paymentLimiter = new SlidingWindowRateLimiter(20, 60_000);
 const reminderLimiter = new SlidingWindowRateLimiter(20, 60_000);
 
-// Simple idempotency store (in-memory for current runtime; persist in DB when scaling)
-const processedPaymentIds = new Set<string>();
-const processedWebhookEvents = new Set<string>();
+// Bounded idempotency store (prevents unbounded heap growth; persist in DB when scaling horizontally)
+const processedPaymentIds = new BoundedIdempotencySet(5000);
+const processedWebhookEvents = new BoundedIdempotencySet(5000);
+const ALLOWED_CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP']);
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -70,10 +75,29 @@ function clientIp(req: Request): string {
   return req.socket.remoteAddress || 'unknown';
 }
 
-// Security headers (preserve iframe embedding compatibility in AI Studio)
-app.use((_req: Request, res: Response, next: NextFunction) => {
+// Security headers & API origin guard (preserve iframe embedding compatibility in AI Studio)
+app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+
+  if (req.path.startsWith('/api/') && req.path !== '/api/payments/razorpay/webhook') {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isAllowedOrigin(origin, req.headers.host)) {
+      res.status(403).json({ error: 'Cross-origin request rejected.', code: 'ORIGIN_FORBIDDEN' });
+      return;
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+  }
   next();
 });
 
@@ -212,6 +236,7 @@ app.post('/api/ai/scan-invoice', async (req: Request, res: Response) => {
           properties: {
             vendorName: { type: 'string' },
             vendorGstin: { type: 'string' },
+            customerName: { type: 'string' },
             invoiceNumber: { type: 'string' },
             invoiceDate: { type: 'string', description: 'YYYY-MM-DD if visible' },
             dueDate: { type: 'string', description: 'YYYY-MM-DD if visible' },
@@ -222,8 +247,10 @@ app.post('/api/ai/scan-invoice', async (req: Request, res: Response) => {
                 type: 'object',
                 properties: {
                   description: { type: 'string' },
+                  hsnSac: { type: 'string' },
                   quantity: { type: 'number' },
                   unitPrice: { type: 'number' },
+                  discountPercent: { type: 'number' },
                   taxRatePercent: { type: 'number' },
                   amount: { type: 'number' },
                 },
@@ -231,8 +258,13 @@ app.post('/api/ai/scan-invoice', async (req: Request, res: Response) => {
               },
             },
             subtotal: { type: 'number' },
+            cgstAmount: { type: 'number' },
+            sgstAmount: { type: 'number' },
+            igstAmount: { type: 'number' },
             taxAmount: { type: 'number' },
             totalAmount: { type: 'number' },
+            paymentDetails: { type: 'string' },
+            uncertainFields: { type: 'array', items: { type: 'string' } },
             confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
             notes: { type: 'string' },
           },
@@ -266,20 +298,28 @@ app.post('/api/ai/scan-invoice', async (req: Request, res: Response) => {
     const parsed = JSON.parse(rawText) as {
       vendorName: string;
       vendorGstin: string;
+      customerName?: string;
       invoiceNumber: string;
       invoiceDate: string;
       dueDate: string;
       currency: string;
       items: Array<{
         description: string;
+        hsnSac?: string;
         quantity: number;
         unitPrice: number;
+        discountPercent?: number;
         taxRatePercent: number;
         amount: number;
       }>;
       subtotal: number;
+      cgstAmount?: number;
+      sgstAmount?: number;
+      igstAmount?: number;
       taxAmount: number;
       totalAmount: number;
+      paymentDetails?: string;
+      uncertainFields?: string[];
       confidence: 'high' | 'medium' | 'low';
       notes: string;
     };
@@ -307,6 +347,92 @@ app.post('/api/ai/scan-invoice', async (req: Request, res: Response) => {
     res.status(502).json({
       error: 'Unable to scan this document right now. Please try again with a clearer image or PDF.',
       code: 'SCAN_FAILED',
+    });
+  }
+});
+
+// ---- BillMate AI Business Copilot (strictly grounded in caller's workspace summary) ----
+app.post('/api/ai/copilot', async (req: Request, res: Response) => {
+  if (!copilotLimiter.allow(clientIp(req))) {
+    res.status(429).json({
+      error: 'Too many Copilot requests. Please wait a minute and try again.',
+      code: 'RATE_LIMITED',
+    });
+    return;
+  }
+
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'BillMate AI Copilot is not configured yet. Configure GEMINI_API_KEY on the server to enable AI chat answers.',
+      code: 'AI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const body = req.body as {
+    question?: unknown;
+    context?: unknown;
+    history?: Array<{ role?: string; text?: string }>;
+  };
+
+  const validationError = validateCopilotPayload(body.question, body.context);
+  if (validationError) {
+    res.status(400).json({ error: validationError, code: 'INVALID_REQUEST' });
+    return;
+  }
+
+  const question = String(body.question).trim();
+  const safeHistory = Array.isArray(body.history)
+    ? body.history
+        .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.text === 'string')
+        .slice(-6)
+        .map((h) => `${h.role === 'user' ? 'User' : 'Copilot'}: ${h.text!.slice(0, 800)}`)
+        .join('\n')
+    : '';
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'You are BillMate AI Copilot, a concise Indian GST & business finance analyst. Answer strictly using the provided BUSINESS_CONTEXT JSON. Never fabricate numbers, customers, invoices, or tax filings not present in BUSINESS_CONTEXT. Format figures in the business currency (usually INR). Distinguish clearly between verified workspace metrics and general recommendations, and note when data is missing. If asked for something outside finance/invoicing/business data, politely redirect. Never give formal legal/audit certification advice—remind users to verify GST filings with their CA when relevant.',
+      input: [
+        {
+          type: 'text',
+          text: [
+            `BUSINESS_CONTEXT:\n${JSON.stringify(body.context)}`,
+            safeHistory ? `RECENT_CONVERSATION:\n${safeHistory}` : '',
+            `QUESTION:\n${question}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+      ],
+    });
+
+    const answer = interaction.output_text?.trim();
+    if (!answer) {
+      res.status(502).json({
+        error: 'No answer was returned. Please rephrase your question and try again.',
+        code: 'EMPTY_RESPONSE',
+      });
+      return;
+    }
+
+    res.json({ answer });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Copilot request failed';
+    if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) {
+      res.status(502).json({
+        error: 'Gemini API key error. Verify GEMINI_API_KEY configuration on the server.',
+        code: 'API_KEY_ERROR',
+      });
+      return;
+    }
+    res.status(502).json({
+      error: 'Unable to reach AI Copilot right now. Please try again in a moment.',
+      code: 'COPILOT_FAILED',
     });
   }
 });
@@ -346,6 +472,11 @@ app.post('/api/payments/razorpay/create-order', async (req: Request, res: Respon
   const amountPaise = Math.round(Number(body.amountPaise || 0));
   const currency = String(body.currency || 'INR').toUpperCase();
   const receipt = String(body.receipt || `rcpt_${Date.now()}`).slice(0, 40);
+
+  if (!ALLOWED_CURRENCIES.has(currency)) {
+    res.status(400).json({ error: 'Unsupported currency. Allowed: INR, USD, EUR, GBP.' });
+    return;
+  }
 
   if (!Number.isFinite(amountPaise) || amountPaise < 100) {
     res.status(400).json({ error: 'Minimum payable amount is ₹1.00 (100 paise).' });
@@ -441,6 +572,61 @@ app.post('/api/payments/razorpay/verify', (req: Request, res: Response) => {
     orderId,
     mode: rzp.mode,
   });
+});
+
+app.post('/api/payments/razorpay/refund', async (req: Request, res: Response) => {
+  if (!paymentLimiter.allow(clientIp(req))) {
+    res.status(429).json({ error: 'Too many refund requests.', code: 'RATE_LIMITED' });
+    return;
+  }
+
+  const rzp = getRazorpayConfig();
+  if (!rzp.configured) {
+    res.status(503).json({
+      error: 'Razorpay is not configured on the server. Record manual refunds locally or configure Razorpay credentials.',
+      code: 'INTEGRATION_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const body = req.body as { paymentId?: string; amountPaise?: number; notes?: string };
+  const paymentId = String(body.paymentId || '').trim();
+  const amountPaise = body.amountPaise !== undefined ? Math.round(Number(body.amountPaise)) : undefined;
+
+  if (!/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+    res.status(400).json({ error: 'A valid Razorpay payment ID is required.' });
+    return;
+  }
+  if (amountPaise !== undefined && (!Number.isFinite(amountPaise) || amountPaise < 100)) {
+    res.status(400).json({ error: 'Refund amount must be at least 100 paise.' });
+    return;
+  }
+
+  try {
+    const authHeader = Buffer.from(`${rzp.keyId}:${rzp.keySecret}`).toString('base64');
+    const response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...(amountPaise !== undefined ? { amount: amountPaise } : {}),
+        notes: { reason: String(body.notes || 'Refund requested via BillMate AI').slice(0, 200) },
+      }),
+    });
+    const data = (await response.json()) as { id?: string; amount?: number; status?: string; error?: { description?: string } };
+    if (!response.ok || !data.id) {
+      res.status(response.status >= 400 ? response.status : 502).json({
+        error: data.error?.description || 'Failed to initiate Razorpay refund.',
+        code: 'RAZORPAY_REFUND_FAILED',
+      });
+      return;
+    }
+    res.json({ refundId: data.id, amount: data.amount, status: data.status, mode: rzp.mode });
+  } catch {
+    res.status(502).json({ error: 'Unable to reach Razorpay servers.', code: 'GATEWAY_ERROR' });
+  }
 });
 
 // ---- Reminders Delivery (honest unconfigured status) ----

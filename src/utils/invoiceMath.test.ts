@@ -6,6 +6,8 @@ import {
   calculateInvoiceTotals,
   resolveTaxMode,
   calculateBalanceAndStatus,
+  canTransitionInvoiceStatus,
+  recalculateInvoiceFromPayments,
   formatInvoiceNumber,
   renderReminderMessage,
 } from './invoiceMath';
@@ -21,6 +23,7 @@ test('calculateLineItem handles discount and GST cleanly', () => {
   const item = calculateLineItem(
     {
       id: 'l1',
+      hsnSac: ' 998314 ',
       description: 'Web Design Retainer',
       quantity: 2,
       unitPricePaise: 1000000, // ₹10,000
@@ -29,6 +32,7 @@ test('calculateLineItem handles discount and GST cleanly', () => {
     },
     'intra'
   );
+  assert.equal(item.hsnSac, '998314');
   assert.equal(item.lineSubtotalPaise, 2000000);
   assert.equal(item.lineDiscountPaise, 200000);
   assert.equal(item.lineTaxablePaise, 1800000);
@@ -71,7 +75,7 @@ test('calculateInvoiceTotals splits odd tax paisa deterministically for CGST+SGS
   assert.equal(oddTotals.sgstPaise, 2);
 });
 
-test('calculateInvoiceTotals uses IGST for inter-state supply', () => {
+test('calculateInvoiceTotals uses IGST for inter-state supply and includes extra charges', () => {
   const totals = calculateInvoiceTotals(
     [
       {
@@ -83,12 +87,15 @@ test('calculateInvoiceTotals uses IGST for inter-state supply', () => {
         taxRatePercent: 18,
       },
     ],
-    'inter'
+    'inter',
+    { shippingChargesPaise: 25000, additionalChargesPaise: 5000 }
   );
   assert.equal(totals.igstPaise, 90000);
   assert.equal(totals.cgstPaise, 0);
   assert.equal(totals.sgstPaise, 0);
-  assert.equal(totals.grandTotalPaise, 590000);
+  assert.equal(totals.shippingChargesPaise, 25000);
+  assert.equal(totals.additionalChargesPaise, 5000);
+  assert.equal(totals.grandTotalPaise, 620000);
 });
 
 test('resolveTaxMode matches state names case-insensitively', () => {
@@ -117,6 +124,45 @@ test('calculateBalanceAndStatus transitions correctly', () => {
     calculateBalanceAndStatus(100000, 0, '2026-12-01', 'cancelled', '2026-12-20'),
     { balanceDuePaise: 100000, status: 'cancelled' }
   );
+});
+
+test('canTransitionInvoiceStatus protects cancelled terminal state', () => {
+  assert.equal(canTransitionInvoiceStatus('cancelled', 'sent'), false);
+  assert.equal(canTransitionInvoiceStatus('cancelled', 'paid'), false);
+  assert.equal(canTransitionInvoiceStatus('draft', 'sent'), true);
+  assert.equal(canTransitionInvoiceStatus('paid', 'cancelled'), false);
+  assert.equal(canTransitionInvoiceStatus('paid', 'partially_paid'), true);
+});
+
+test('recalculateInvoiceFromPayments rolls back paid status accurately on refund', () => {
+  const afterPartialRefund = recalculateInvoiceFromPayments(
+    100000,
+    [
+      { amountPaise: 60000, status: 'recorded' },
+      { amountPaise: 40000, status: 'refunded' },
+    ],
+    '2026-12-30',
+    'paid',
+    '2026-12-20'
+  );
+  assert.deepEqual(afterPartialRefund, {
+    amountPaidPaise: 60000,
+    balanceDuePaise: 40000,
+    status: 'partially_paid',
+  });
+
+  const afterFullRefundPastDue = recalculateInvoiceFromPayments(
+    100000,
+    [{ amountPaise: 100000, status: 'refunded' }],
+    '2026-12-01',
+    'paid',
+    '2026-12-20'
+  );
+  assert.deepEqual(afterFullRefundPastDue, {
+    amountPaidPaise: 0,
+    balanceDuePaise: 100000,
+    status: 'overdue',
+  });
 });
 
 test('formatInvoiceNumber and renderReminderMessage match expected templates', () => {

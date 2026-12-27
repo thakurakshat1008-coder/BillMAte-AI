@@ -44,7 +44,7 @@ const mapUserProfile = (r: Row): UserProfile => ({
   defaultBusinessId: r.default_business_id ? String(r.default_business_id) : undefined,
   onboardingStep: Number(r.onboarding_step || 1),
   onboardingCompleted: Boolean(r.onboarding_completed),
-  theme: r.theme === 'dark' ? 'dark' : 'light',
+  theme: r.theme === 'dark' || r.theme === 'system' ? r.theme : 'light',
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -66,6 +66,8 @@ const mapBusiness = (r: Row): Business => ({
   invoicePrefix: String(r.invoice_prefix || 'BM'),
   nextInvoiceSeq: Number(r.next_invoice_seq || 1),
   invoiceColor: String(r.invoice_color || '#14243A'),
+  invoiceTemplate: (r.invoice_template as Business['invoiceTemplate']) || 'modern',
+  allowNegativeStock: Boolean(r.allow_negative_stock),
   invoiceFooter: String(r.invoice_footer || ''),
   bankName: String(r.bank_name || ''),
   accountNumber: String(r.account_number || ''),
@@ -99,8 +101,11 @@ const mapCustomer = (r: Row): Customer => ({
   email: String(r.email || ''),
   phone: String(r.phone || ''),
   billingAddress: String(r.billing_address || ''),
+  shippingAddress: String(r.shipping_address || ''),
   state: String(r.state || ''),
   gstin: String(r.gstin || ''),
+  category: String(r.category || ''),
+  creditLimitPaise: Number(r.credit_limit_paise || 0),
   notes: String(r.notes || ''),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -113,10 +118,16 @@ const mapProduct = (r: Row): Product => ({
   name: String(r.name || ''),
   description: String(r.description || ''),
   sku: String(r.sku || ''),
+  hsnSac: String(r.hsn_sac || ''),
+  itemType: r.item_type === 'service' ? 'service' : 'product',
   category: String(r.category || ''),
+  purchasePricePaise: Number(r.purchase_price_paise || 0),
   sellingPricePaise: Number(r.selling_price_paise || 0),
   taxRatePercent: Number(r.tax_rate_percent || 0),
   unit: String(r.unit || 'pcs'),
+  trackInventory: Boolean(r.track_inventory),
+  stockQuantity: Number(r.stock_quantity || 0),
+  lowStockThreshold: Number(r.low_stock_threshold ?? 5),
   active: Boolean(r.active),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -146,9 +157,14 @@ const mapInvoice = (r: Row): Invoice => ({
   sgstPaise: Number(r.sgst_paise || 0),
   igstPaise: Number(r.igst_paise || 0),
   totalTaxPaise: Number(r.total_tax_paise || 0),
+  shippingChargesPaise: Number(r.shipping_charges_paise || 0),
+  additionalChargesPaise: Number(r.additional_charges_paise || 0),
   grandTotalPaise: Number(r.grand_total_paise || 0),
   amountPaidPaise: Number(r.amount_paid_paise || 0),
   balanceDuePaise: Number(r.balance_due_paise || 0),
+  templateId: (r.template_id as Invoice['templateId']) || 'modern',
+  cancelReason: r.cancel_reason ? String(r.cancel_reason) : undefined,
+  creditNoteNumber: r.credit_note_number ? String(r.credit_note_number) : undefined,
   notes: String(r.notes || ''),
   paymentTerms: String(r.payment_terms || ''),
   bankDetails: String(r.bank_details || ''),
@@ -184,11 +200,14 @@ const mapExpense = (r: Row): Expense => ({
   title: String(r.title || ''),
   category: String(r.category || ''),
   vendor: String(r.vendor || ''),
+  vendorGstin: String(r.vendor_gstin || ''),
   amountPaise: Number(r.amount_paise || 0),
   taxPaise: Number(r.tax_paise || 0),
   date: String(r.date || ''),
   paymentMethod: String(r.payment_method || ''),
   reference: String(r.reference || ''),
+  recurring: Boolean(r.recurring),
+  approvalStatus: (r.approval_status as Expense['approvalStatus']) || 'approved',
   notes: String(r.notes || ''),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -372,6 +391,8 @@ export async function sbCreateOrSaveBusinessDraft(
       invoice_prefix: (data.invoicePrefix || 'BM').trim().slice(0, 20),
       next_invoice_seq: data.nextInvoiceSeq || 1,
       invoice_color: data.invoiceColor || '#14243A',
+      invoice_template: data.invoiceTemplate || 'modern',
+      allow_negative_stock: Boolean(data.allowNegativeStock),
       invoice_footer: data.invoiceFooter || 'Thank you for your business.',
       bank_name: (data.bankName || '').slice(0, 120),
       account_number: (data.accountNumber || '').slice(0, 60),
@@ -448,6 +469,8 @@ export async function sbUpdateBusinessSettings(businessId: string, patch: Partia
   if (patch.invoicePrefix !== undefined) row.invoice_prefix = patch.invoicePrefix.trim().slice(0, 20);
   if (patch.nextInvoiceSeq !== undefined) row.next_invoice_seq = patch.nextInvoiceSeq;
   if (patch.invoiceColor !== undefined) row.invoice_color = patch.invoiceColor.slice(0, 20);
+  if (patch.invoiceTemplate !== undefined) row.invoice_template = patch.invoiceTemplate;
+  if (patch.allowNegativeStock !== undefined) row.allow_negative_stock = Boolean(patch.allowNegativeStock);
   if (patch.invoiceFooter !== undefined) row.invoice_footer = patch.invoiceFooter.slice(0, 300);
   if (patch.bankName !== undefined) row.bank_name = patch.bankName.slice(0, 120);
   if (patch.accountNumber !== undefined) row.account_number = patch.accountNumber.slice(0, 60);
@@ -501,8 +524,11 @@ export async function sbSaveCustomer(
     email: customer.email.trim().slice(0, 200),
     phone: customer.phone.trim().slice(0, 32),
     billing_address: (customer.billingAddress || '').trim().slice(0, 500),
+    shipping_address: (customer.shippingAddress || '').trim().slice(0, 500),
     state: (customer.state || '').trim().slice(0, 80),
     gstin: (customer.gstin || '').trim().toUpperCase().slice(0, 15),
+    category: (customer.category || '').trim().slice(0, 80),
+    credit_limit_paise: Math.max(0, Math.round(customer.creditLimitPaise || 0)),
     notes: (customer.notes || '').trim().slice(0, 1000),
     updated_at: new Date().toISOString(),
   };
@@ -548,10 +574,16 @@ export async function sbSaveProduct(
     name: product.name.trim().slice(0, 160),
     description: (product.description || '').trim().slice(0, 500),
     sku: (product.sku || '').trim().slice(0, 64),
+    hsn_sac: (product.hsnSac || '').trim().slice(0, 20),
+    item_type: product.itemType === 'service' ? 'service' : 'product',
     category: (product.category || '').trim().slice(0, 80),
+    purchase_price_paise: Math.max(0, Math.round(product.purchasePricePaise || 0)),
     selling_price_paise: Math.max(0, Math.round(product.sellingPricePaise)),
     tax_rate_percent: Math.max(0, Math.min(100, Number(product.taxRatePercent))),
     unit: (product.unit || 'pcs').trim().slice(0, 30),
+    track_inventory: Boolean(product.trackInventory),
+    stock_quantity: Number.isFinite(product.stockQuantity) ? Number(product.stockQuantity) : 0,
+    low_stock_threshold: Number.isFinite(product.lowStockThreshold) ? Math.max(0, Number(product.lowStockThreshold)) : 5,
     active: Boolean(product.active),
     updated_at: new Date().toISOString(),
   };
@@ -620,9 +652,14 @@ export async function sbSaveInvoice(
     sgst_paise: Math.round(invoice.sgstPaise),
     igst_paise: Math.round(invoice.igstPaise),
     total_tax_paise: Math.round(invoice.totalTaxPaise),
+    shipping_charges_paise: Math.max(0, Math.round(invoice.shippingChargesPaise || 0)),
+    additional_charges_paise: Math.max(0, Math.round(invoice.additionalChargesPaise || 0)),
     grand_total_paise: Math.round(invoice.grandTotalPaise),
     amount_paid_paise: Math.round(invoice.amountPaidPaise),
     balance_due_paise: Math.round(invoice.balanceDuePaise),
+    template_id: invoice.templateId || 'modern',
+    cancel_reason: (invoice.cancelReason || '').slice(0, 300),
+    credit_note_number: (invoice.creditNoteNumber || '').slice(0, 64),
     notes: (invoice.notes || '').slice(0, 1000),
     payment_terms: (invoice.paymentTerms || '').slice(0, 500),
     bank_details: (invoice.bankDetails || '').slice(0, 500),
@@ -659,17 +696,19 @@ export async function sbUpdateInvoiceStatus(
   invoiceId: string,
   status: Invoice['status'],
   amountPaidPaise: number,
-  balanceDuePaise: number
+  balanceDuePaise: number,
+  meta?: { cancelReason?: string; creditNoteNumber?: string }
 ): Promise<void> {
-  const { error } = await client()
-    .from('invoices')
-    .update({
-      status,
-      amount_paid_paise: Math.round(amountPaidPaise),
-      balance_due_paise: Math.round(balanceDuePaise),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', invoiceId);
+  const row: Row = {
+    status,
+    amount_paid_paise: Math.round(amountPaidPaise),
+    balance_due_paise: Math.round(balanceDuePaise),
+    updated_at: new Date().toISOString(),
+  };
+  if (meta?.cancelReason !== undefined) row.cancel_reason = meta.cancelReason.slice(0, 300);
+  if (meta?.creditNoteNumber !== undefined) row.credit_note_number = meta.creditNoteNumber.slice(0, 64);
+
+  const { error } = await client().from('invoices').update(row).eq('id', invoiceId);
   assertNoError(error, 'Update invoice status');
 }
 
@@ -760,11 +799,14 @@ export async function sbSaveExpense(
     title: expense.title.trim().slice(0, 160),
     category: expense.category.trim().slice(0, 80),
     vendor: expense.vendor.trim().slice(0, 160),
+    vendor_gstin: (expense.vendorGstin || '').trim().toUpperCase().slice(0, 15),
     amount_paise: Math.max(0, Math.round(expense.amountPaise)),
     tax_paise: Math.max(0, Math.round(expense.taxPaise)),
     date: expense.date.slice(0, 32),
     payment_method: (expense.paymentMethod || '').slice(0, 40),
     reference: (expense.reference || '').slice(0, 120),
+    recurring: Boolean(expense.recurring),
+    approval_status: expense.approvalStatus || 'approved',
     notes: (expense.notes || '').slice(0, 1000),
     updated_at: new Date().toISOString(),
   };

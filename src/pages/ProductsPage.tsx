@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Package, Edit, Trash2 } from 'lucide-react';
+import { Plus, Search, Package, Edit, Trash2, AlertTriangle, Minus } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { ConfirmDialog, EmptyState, TableSkeleton } from '../components/UiPrimitives';
 import { useAuth } from '../context/AuthContext';
@@ -8,6 +8,7 @@ import { deleteProduct, listProducts, saveProduct } from '../services/storageSer
 import type { Product } from '../types/models';
 import { formatMoney } from '../utils/formatters';
 import { fromPaise, toPaise } from '../utils/invoiceMath';
+import { validateStockAdjustment } from '../utils/analytics';
 
 export function ProductsPage() {
   const { business } = useAuth();
@@ -22,10 +23,16 @@ export function ProductsPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sku, setSku] = useState('');
+  const [hsnSac, setHsnSac] = useState('');
+  const [itemType, setItemType] = useState<'product' | 'service'>('product');
   const [category, setCategory] = useState('');
+  const [purchasePrice, setPurchasePrice] = useState('');
   const [price, setPrice] = useState('');
   const [taxRate, setTaxRate] = useState('18');
   const [unit, setUnit] = useState('pcs');
+  const [trackInventory, setTrackInventory] = useState(false);
+  const [stockQuantity, setStockQuantity] = useState('0');
+  const [lowStockThreshold, setLowStockThreshold] = useState('5');
   const [active, setActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -62,10 +69,16 @@ export function ProductsPage() {
     setName('');
     setDescription('');
     setSku('');
+    setHsnSac('');
+    setItemType('product');
     setCategory('');
+    setPurchasePrice('');
     setPrice('');
     setTaxRate('18');
     setUnit('pcs');
+    setTrackInventory(false);
+    setStockQuantity('0');
+    setLowStockThreshold('5');
     setActive(true);
     setShowForm(true);
   };
@@ -75,10 +88,16 @@ export function ProductsPage() {
     setName(p.name);
     setDescription(p.description || '');
     setSku(p.sku || '');
+    setHsnSac(p.hsnSac || '');
+    setItemType(p.itemType === 'service' ? 'service' : 'product');
     setCategory(p.category || '');
+    setPurchasePrice(p.purchasePricePaise ? String(fromPaise(p.purchasePricePaise)) : '');
     setPrice(String(fromPaise(p.sellingPricePaise)));
     setTaxRate(String(p.taxRatePercent));
     setUnit(p.unit);
+    setTrackInventory(Boolean(p.trackInventory));
+    setStockQuantity(String(p.stockQuantity ?? 0));
+    setLowStockThreshold(String(p.lowStockThreshold ?? 5));
     setActive(p.active);
     setShowForm(true);
   };
@@ -95,10 +114,16 @@ export function ProductsPage() {
         name: name.trim(),
         description,
         sku,
+        hsnSac: hsnSac.trim().toUpperCase(),
+        itemType,
         category,
+        purchasePricePaise: purchasePrice ? toPaise(purchasePrice) : 0,
         sellingPricePaise: toPaise(price),
         taxRatePercent: Number(taxRate) || 0,
         unit: unit || 'pcs',
+        trackInventory: itemType === 'product' ? trackInventory : false,
+        stockQuantity: Number(stockQuantity) || 0,
+        lowStockThreshold: Number(lowStockThreshold) || 0,
         active,
       });
       showToast(editing ? 'Item updated' : 'Item added', name.trim(), 'success');
@@ -107,6 +132,21 @@ export function ProductsPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleAdjustStock = async (p: Product, delta: number) => {
+    if (!business) return;
+    const result = validateStockAdjustment(
+      p.stockQuantity ?? 0,
+      delta,
+      Boolean(business.allowNegativeStock)
+    );
+    if (!result.ok) {
+      showToast('Stock adjustment blocked', result.error || 'Cannot reduce stock below zero.', 'error');
+      return;
+    }
+    await saveProduct({ ...p, stockQuantity: result.nextQty });
+    await load();
   };
 
   const handleDelete = async () => {
@@ -158,8 +198,8 @@ export function ProductsPage() {
             <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 text-xs text-[#718096]">
               <tr>
                 <th className="px-5 py-3 font-semibold">Name</th>
-                <th className="px-4 py-3 font-semibold">SKU</th>
-                <th className="px-4 py-3 font-semibold">Category</th>
+                <th className="px-4 py-3 font-semibold">SKU / HSN</th>
+                <th className="px-4 py-3 font-semibold">Type / Stock</th>
                 <th className="px-4 py-3 font-semibold text-right">Price</th>
                 <th className="px-4 py-3 font-semibold text-right">GST</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
@@ -167,31 +207,60 @@ export function ProductsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filtered.map((p) => (
-                <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                  <td className="px-5 py-3">
-                    <p className="font-semibold text-[#172437] dark:text-white">{p.name}</p>
-                    <p className="text-xs text-[#718096]">{p.unit}{p.description ? ` · ${p.description}` : ''}</p>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-[#718096]">{p.sku || '—'}</td>
-                  <td className="px-4 py-3 text-xs text-[#475569] dark:text-slate-400">{p.category || '—'}</td>
-                  <td className="px-4 py-3 text-right font-mono tabular-nums">{formatMoney(p.sellingPricePaise, currency)}</td>
-                  <td className="px-4 py-3 text-right font-mono tabular-nums">{p.taxRatePercent}%</td>
-                  <td className={`px-4 py-3 text-xs font-semibold ${p.active ? 'text-[#12A878]' : 'text-[#718096]'}`}>
-                    {p.active ? 'Active' : 'Inactive'}
-                  </td>
-                  <td className="px-5 py-3">
-                    <div className="flex justify-end gap-1">
-                      <button type="button" onClick={() => openEdit(p)} aria-label={`Edit ${p.name}`} className="p-1.5 rounded text-[#718096] hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <Edit className="w-4 h-4" />
-                      </button>
-                      <button type="button" onClick={() => setDeleteTarget(p)} aria-label={`Delete ${p.name}`} className="p-1.5 rounded text-[#E45858] hover:bg-[#E45858]/10">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {filtered.map((p) => {
+                const isLow = Boolean(
+                  p.trackInventory && (p.stockQuantity ?? 0) <= (p.lowStockThreshold ?? 5)
+                );
+                return (
+                  <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="px-5 py-3">
+                      <p className="font-semibold text-[#172437] dark:text-white">{p.name}</p>
+                      <p className="text-xs text-[#718096]">{p.unit}{p.category ? ` · ${p.category}` : ''}</p>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-[#718096]">
+                      <p>{p.sku || '—'}</p>
+                      {p.hsnSac && <p className="text-[11px]">HSN {p.hsnSac}</p>}
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {p.trackInventory ? (
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" onClick={() => void handleAdjustStock(p, -1)} aria-label={`Decrease stock for ${p.name}`} className="p-0.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800">
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className={`font-mono font-semibold tabular-nums ${isLow ? 'text-[#E45858]' : 'text-[#14243A] dark:text-white'}`}>
+                            {p.stockQuantity ?? 0}
+                          </span>
+                          <button type="button" onClick={() => void handleAdjustStock(p, 1)} aria-label={`Increase stock for ${p.name}`} className="p-0.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800">
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          {isLow && (
+                            <span title="Low stock" aria-label="Low stock" className="inline-flex">
+                              <AlertTriangle className="w-3.5 h-3.5 text-[#E8A23B]" />
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="capitalize text-[#718096]">{p.itemType || 'product'}</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono tabular-nums">{formatMoney(p.sellingPricePaise, currency)}</td>
+                    <td className="px-4 py-3 text-right font-mono tabular-nums">{p.taxRatePercent}%</td>
+                    <td className={`px-4 py-3 text-xs font-semibold ${p.active ? 'text-[#12A878]' : 'text-[#718096]'}`}>
+                      {p.active ? 'Active' : 'Inactive'}
+                    </td>
+                    <td className="px-5 py-3">
+                      <div className="flex justify-end gap-1">
+                        <button type="button" onClick={() => openEdit(p)} aria-label={`Edit ${p.name}`} className="p-1.5 rounded text-[#718096] hover:bg-slate-100 dark:hover:bg-slate-800">
+                          <Edit className="w-4 h-4" />
+                        </button>
+                        <button type="button" onClick={() => setDeleteTarget(p)} aria-label={`Delete ${p.name}`} className="p-1.5 rounded text-[#E45858] hover:bg-[#E45858]/10">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -203,12 +272,32 @@ export function ProductsPage() {
             <h2 className="text-lg font-bold text-[#14243A] dark:text-white">{editing ? 'Edit Item' : 'Add Product or Service'}</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Item name *" aria-label="Item name" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm sm:col-span-2" />
-              <input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="SKU / HSN" aria-label="SKU" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
+              <select value={itemType} onChange={(e) => setItemType(e.target.value as 'product' | 'service')} aria-label="Item type" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm">
+                <option value="product">Product (Goods)</option>
+                <option value="service">Service</option>
+              </select>
+              <input value={hsnSac} onChange={(e) => setHsnSac(e.target.value.toUpperCase())} placeholder="HSN / SAC code" aria-label="HSN or SAC code" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono uppercase" />
+              <input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="SKU" aria-label="SKU" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
               <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Category" aria-label="Category" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm" />
-              <input required type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} placeholder={`Selling price (${currency})`} aria-label="Selling price" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
+              <input type="number" step="0.01" min="0" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} placeholder={`Purchase price (${currency})`} aria-label="Purchase price" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
+              <input required type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} placeholder={`Selling price (${currency}) *`} aria-label="Selling price" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
               <input type="number" step="0.1" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} placeholder="GST %" aria-label="GST rate percent" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
               <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="Unit (pcs, hrs, kg)" aria-label="Unit" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm" />
-              <label className="inline-flex items-center gap-2 text-sm px-1">
+              {itemType === 'product' && (
+                <>
+                  <label className="inline-flex items-center gap-2 text-sm px-1 sm:col-span-2">
+                    <input type="checkbox" checked={trackInventory} onChange={(e) => setTrackInventory(e.target.checked)} />
+                    Track inventory stock quantity
+                  </label>
+                  {trackInventory && (
+                    <>
+                      <input type="number" step="any" value={stockQuantity} onChange={(e) => setStockQuantity(e.target.value)} placeholder="Current stock qty" aria-label="Current stock quantity" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
+                      <input type="number" step="any" min="0" value={lowStockThreshold} onChange={(e) => setLowStockThreshold(e.target.value)} placeholder="Low stock alert at" aria-label="Low stock threshold" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1220] px-3 py-2 text-sm font-mono" />
+                    </>
+                  )}
+                </>
+              )}
+              <label className="inline-flex items-center gap-2 text-sm px-1 sm:col-span-2">
                 <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
                 Active in catalog
               </label>
